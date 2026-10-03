@@ -93,7 +93,7 @@ export default defineConfig({
     host_permissions: [
       '*://*.youtube.com/*',
       '*://*.bilibili.com/*',
-      'https://aisubtitle.hdslb.com/*',
+      '*://*.hdslb.com/*',
     ],
     optional_host_permissions: ['*://*/*'],
   },
@@ -548,6 +548,7 @@ export async function fetchBilibiliTranscript(
   if (!res.ok) throw new VideoSummaryError('FETCH_FAILED', `player/v2 ${res.status}`);
   const j = await res.json();
   if (j?.code === -101) throw new VideoSummaryError('NEED_LOGIN', '请登录 B 站后重试');
+  if (j?.code !== 0) throw new VideoSummaryError('FETCH_FAILED', `player/v2 code=${j?.code}`);
   const subs: any[] = j?.data?.subtitle?.subtitles ?? [];
   if (!subs.length) throw new VideoSummaryError('NO_CAPTIONS', '该视频暂无字幕，暂不支持');
   const subRes = await fetcher(normalizeSubUrl(subs[0].subtitle_url), { credentials: 'include' });
