@@ -1012,20 +1012,37 @@ export class OpenAICompatProvider implements LLMProvider {
   }
   async complete({ system, user }: Prompt): Promise<string> {
     const url = `${this.cfg.endpoint.replace(/\/+$/, '')}/chat/completions`;
-    const res = await this.fetcher(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${this.cfg.apiKey}` },
-      body: JSON.stringify({
-        model: this.cfg.model,
-        messages: [{ role: 'system', content: system }, { role: 'user', content: user }],
-        temperature: 0.3, stream: false,
-      }),
-    });
-    if (!res.ok) {
-      throw new VideoSummaryError('LLM_FAILED', `LLM 请求失败 ${res.status}: ${(await res.text()).slice(0, 200)}`);
+    let res: Response;
+    try {
+      res = await this.fetcher(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${this.cfg.apiKey}` },
+        body: JSON.stringify({
+          model: this.cfg.model,
+          messages: [{ role: 'system', content: system }, { role: 'user', content: user }],
+          temperature: 0.3, stream: false,
+        }),
+        signal: AbortSignal.timeout(60_000), // 60s 超时，AbortError 落入下方 catch
+      });
+    } catch (e) {
+      if (e instanceof VideoSummaryError) throw e;
+      throw new VideoSummaryError('LLM_FAILED', `LLM 网络请求失败: ${String((e as Error)?.message ?? e).slice(0, 200)}`);
     }
-    const text = (await res.json())?.choices?.[0]?.message?.content;
-    if (!text) throw new VideoSummaryError('LLM_FAILED', '模型返回为空');
+    if (!res.ok) {
+      let detail = '';
+      try {
+        detail = (await res.text()).slice(0, 200);
+      } catch { /* 读取错误体失败不影响主错误 */ }
+      throw new VideoSummaryError('LLM_FAILED', `LLM 请求失败 ${res.status}${detail ? `: ${detail}` : ''}`);
+    }
+    let j: any;
+    try {
+      j = await res.json();
+    } catch {
+      throw new VideoSummaryError('LLM_FAILED', 'LLM 响应解析失败');
+    }
+    const text = j?.choices?.[0]?.message?.content;
+    if (typeof text !== 'string' || !text) throw new VideoSummaryError('LLM_FAILED', '模型返回为空');
     return text;
   }
 }
@@ -1054,7 +1071,7 @@ git add -A && git commit -m "feat: OpenAI-compatible BYOK provider"
 ```ts
 // tests/gemini-nano.test.ts
 import { describe, it, expect, vi } from 'vitest';
-import { nanoAvailability, nanoComplete } from '../lib/llm/gemini-nano';
+import { GeminiNanoProvider, nanoAvailability, nanoComplete } from '../lib/llm/gemini-nano';
 
 describe('nano core (injected LM)', () => {
   it('unavailable when API missing', async () => {
@@ -1063,6 +1080,10 @@ describe('nano core (injected LM)', () => {
   it('passes through availability', async () => {
     const LM = { availability: async () => 'readily' };
     expect(await nanoAvailability(LM)).toBe('readily');
+  });
+  it('falls back to legacy capabilities() when availability() absent', async () => {
+    const LM = { capabilities: async () => ({ available: 'after-download' }) };
+    expect(await nanoAvailability(LM)).toBe('after-download');
   });
   it('complete creates session, prompts, destroys', async () => {
     const session = { prompt: vi.fn(async () => 'ANS'), destroy: vi.fn() };
@@ -1073,7 +1094,12 @@ describe('nano core (injected LM)', () => {
     expect(session.prompt).toHaveBeenCalledWith('U');
     expect(session.destroy).toHaveBeenCalled();
   });
+  // …以及：legacy systemPrompt 分支、prompt 拒绝时仍 destroy、LM 缺失抛 LLM_FAILED
 });
+
+// provider 层也注入 sender 单测：isAvailable 状态映射、complete 载荷/空文本/通道异常归 LLM_FAILED
+type Sender = (k: string, p?: any) => Promise<any>;
+new GeminiNanoProvider(vi.fn(async (k: string, p?: any) => ({ ok: true, text: 'R' })) as Sender);
 ```
 
 - [ ] **步骤 2：运行确认失败** → FAIL。
@@ -1087,45 +1113,69 @@ import type { LLMProvider, Prompt } from '../types';
 import { VideoSummaryError } from '../types';
 
 // —— 纯逻辑（offscreen 内执行，可测）——
+// Prompt API 改过名：新 availability()/initialPrompts；旧 capabilities()/systemPrompt，双路兜底
 export async function nanoAvailability(LM: any): Promise<string> {
-  if (!LM?.availability) return 'unavailable';
-  try { return await LM.availability(); } catch { return 'unavailable'; }
+  try {
+    const r = await (LM?.availability ? LM.availability() : LM?.capabilities?.());
+    const v = typeof r === 'string' ? r : r?.available;
+    return typeof v === 'string' ? v : 'unavailable';
+  } catch { return 'unavailable'; }
 }
 export async function nanoComplete(LM: any, { system, user }: Prompt): Promise<string> {
-  const session = await LM.create({ initialPrompts: [{ role: 'system', content: system }] });
+  if (!LM?.create) throw new VideoSummaryError('LLM_FAILED', 'Gemini Nano 不可用');
+  const opts = LM.availability
+    ? { initialPrompts: [{ role: 'system', content: system }] }
+    : { systemPrompt: system };
+  const session = await LM.create(opts);
   try { return await session.prompt(user); } finally { session.destroy?.(); }
 }
 
 // —— worker 侧客户端：按需创建 offscreen 并中继 ——
-const OFFSCREEN_URL = 'offscreen.html';
-async function ensureOffscreen() {
-  // @ts-expect-error chrome.offscreen 无 polyfill 类型
-  if (chrome.offscreen?.hasDocument && await chrome.offscreen.hasDocument()) return;
-  // @ts-expect-error 同上
-  await chrome.offscreen.createDocument({
-    url: browser.runtime.getURL(OFFSCREEN_URL),
-    reasons: ['DOM_SCRAPING'],
-    justification: 'Run Gemini Nano Prompt API in a DOM context',
-  });
-}
+export type OffscreenSender = (kind: string, prompt?: unknown) => Promise<any>;
+const USABLE_STATUSES = new Set(['available', 'readily', 'downloadable', 'downloading', 'after-download']);
 
 export class GeminiNanoProvider implements LLMProvider {
   readonly id = 'nano';
+  constructor(private send: OffscreenSender = createOffscreenSender()) {}
   async isAvailable(): Promise<boolean> {
     try {
-      const res = await this.send({ kind: 'availability' });
-      return res?.status === 'available' || res?.status === 'readily' || res?.status === 'downloadable';
+      const res = await this.send('availability');
+      return USABLE_STATUSES.has(res?.status);
     } catch { return false; }
   }
   async complete(p: Prompt): Promise<string> {
-    const res = await this.send({ kind: 'complete', prompt: p });
-    if (!res?.ok) throw new VideoSummaryError('LLM_FAILED', res?.error ?? 'Nano 调用失败');
+    let res: any;
+    try {
+      res = await this.send('complete', { system: p.system, user: p.user });
+    } catch (e) {
+      throw new VideoSummaryError('LLM_FAILED', `Gemini Nano 调用失败: ${String((e as Error)?.message ?? e).slice(0, 200)}`);
+    }
+    if (!res?.ok || typeof res.text !== 'string' || !res.text) {
+      throw new VideoSummaryError('LLM_FAILED', res?.error ?? 'Gemini Nano 调用失败');
+    }
     return res.text;
   }
-  private async send(msg: any): Promise<any> {
-    await ensureOffscreen();
-    return browser.runtime.sendMessage({ target: 'nano-offscreen', ...msg });
-  }
+}
+
+let creating: Promise<void> | null = null; // 并发去重，避免重复 createDocument 报错
+export function createOffscreenSender(): OffscreenSender {
+  return async (kind, prompt) => {
+    const chromeAny = (globalThis as any).chrome;
+    if (chromeAny?.offscreen?.createDocument) {
+      try {
+        const has = await chromeAny.offscreen.hasDocument?.();
+        if (!has) {
+          creating ??= chromeAny.offscreen.createDocument({
+            url: chromeAny.runtime?.getURL?.('offscreen.html') ?? 'offscreen.html',
+            reasons: ['DOM_SCRAPING'],
+            justification: 'Run Gemini Nano on-device summarization (Prompt API requires a window context).',
+          }).finally(() => { creating = null; });
+          await creating;
+        }
+      } catch { /* 竞争/不支持时忽略，让 sendMessage 自行报错归类 */ }
+    }
+    return await browser.runtime.sendMessage({ target: 'nano-offscreen', kind, prompt });
+  };
 }
 ```
 
@@ -1139,18 +1189,31 @@ export class GeminiNanoProvider implements LLMProvider {
 import { browser } from 'wxt/browser';
 import { nanoAvailability, nanoComplete } from '../../lib/llm/gemini-nano';
 
+// Prompt API 全局名在 Chrome 版本间改过：新名 LanguageModel，旧名 self.ai.languageModel
 const LM = () => (globalThis as any).LanguageModel ?? (globalThis as any).ai?.languageModel;
 
-browser.runtime.onMessage.addListener((msg: any, _s, sendResponse) => {
-  if (msg?.target !== 'nano-offscreen') return;
+browser.runtime.onMessage.addListener((msg: any, _sender, sendResponse) => {
+  // 非本组件消息不响应（不返回 true），避免抢占其它上下文的响应
+  if (msg?.target !== 'nano-offscreen') return undefined as never;
   (async () => {
-    if (msg.kind === 'availability') sendResponse({ status: await nanoAvailability(LM()) });
-    else if (msg.kind === 'complete') {
-      try { sendResponse({ ok: true, text: await nanoComplete(LM(), msg.prompt) }); }
-      catch (e: any) { sendResponse({ ok: false, error: String(e?.message ?? e) }); }
+    try {
+      if (msg.kind === 'availability') {
+        return sendResponse({ status: await nanoAvailability(LM()) });
+      }
+      if (msg.kind === 'complete') {
+        try {
+          const { system = '', user = '' } = msg.prompt ?? {};
+          return sendResponse({ ok: true, text: await nanoComplete(LM(), { system, user }) });
+        } catch (e) {
+          return sendResponse({ ok: false, error: e instanceof Error ? e.message : String(e) });
+        }
+      }
+      return sendResponse({ ok: false, error: 'unknown kind' });
+    } catch (e) {
+      sendResponse({ ok: false, error: e instanceof Error ? e.message : String(e) });
     }
   })();
-  return true;
+  return true; // 异步响应
 });
 ```
 
