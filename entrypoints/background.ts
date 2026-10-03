@@ -17,6 +17,10 @@ export default defineBackground(() => {
           case 'GET_SETTINGS':
             sendResponse({ ok: true, settings: await getSettings() });
             break;
+          case 'OPEN_OPTIONS':
+            await browser.runtime.openOptionsPage();
+            sendResponse({ ok: true });
+            break;
           case 'SAVE_SETTINGS':
             // 注意：permissions.request 不能在 service worker 中调用（Chrome 要求
             // 用户手势上下文的扩展页面）。origin 权限申请由 options 页在保存按钮
