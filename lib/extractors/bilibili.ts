@@ -9,7 +9,7 @@ export function parseBilibiliSubtitle(j: any): TranscriptSegment[] {
   return body
     .map((b: any) => ({
       start: Number(b?.from) || 0,
-      duration: (Number(b?.to) || 0) - (Number(b?.from) || 0),
+      duration: Math.max(0, (Number(b?.to) || 0) - (Number(b?.from) || 0)),
       text: String(b?.content ?? '').trim(),
     }))
     .filter((s: TranscriptSegment) => s.text);
@@ -34,6 +34,7 @@ export async function fetchBilibiliTranscript(
     throw new VideoSummaryError('FETCH_FAILED', 'player/v2 响应解析失败');
   }
   if (j?.code === -101) throw new VideoSummaryError('NEED_LOGIN', '请登录 B 站后重试');
+  if (j?.code !== 0) throw new VideoSummaryError('FETCH_FAILED', `player/v2 code=${j?.code}`);
   const rawSubs = j?.data?.subtitle?.subtitles;
   const subs: any[] = Array.isArray(rawSubs) ? rawSubs : [];
   const subUrl = String(subs[0]?.subtitle_url ?? '');
@@ -51,7 +52,7 @@ export async function fetchBilibiliTranscript(
   return {
     videoId: bvid,
     title: j?.data?.title ?? '',
-    trackKind: 'uploaded',
+    trackKind: String(subs[0].lan).startsWith('ai-') ? 'auto' : 'uploaded',
     language: subs[0].lan,
     segments,
   };

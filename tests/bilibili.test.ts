@@ -26,6 +26,14 @@ it('parseBilibiliSubtitle maps body', () => {
   expect(segs).toEqual([{ start: 1.5, duration: 1.5, text: '第一句' }]);
 });
 
+it('parseBilibiliSubtitle clamps negative duration to 0', () => {
+  const segs = parseBilibiliSubtitle({ body: [{ from: 5, to: 3, content: 'x' }, { from: 1, content: 'y' }] });
+  expect(segs).toEqual([
+    { start: 5, duration: 0, text: 'x' },
+    { start: 1, duration: 0, text: 'y' },
+  ]);
+});
+
 it('parseBilibiliSubtitle degrades on non-array body', () => {
   expect(parseBilibiliSubtitle({ body: 'nope' })).toEqual([]);
   expect(parseBilibiliSubtitle(null)).toEqual([]);
@@ -44,6 +52,11 @@ describe('fetchBilibiliTranscript', () => {
       .rejects.toMatchObject({ code: 'NO_CAPTIONS' });
   });
 
+  it('subtitle track without subtitle_url → NO_CAPTIONS', async () => {
+    const fetcher = vi.fn(async () => ({ ok: true, json: async () => ({ code: 0, data: { subtitle: { subtitles: [{}] } } }) }));
+    await expectErr(fetchBilibiliTranscript('BV1', 1, fetcher as any), 'NO_CAPTIONS');
+  });
+
   it('happy path', async () => {
     const player = { code: 0, data: { title: 'T', subtitle: { subtitles: [{ lan: 'zh-CN', subtitle_url: '//a/b.json' }] } } };
     const sub = { body: [{ from: 0, to: 2, content: 'hi' }] };
@@ -52,13 +65,35 @@ describe('fetchBilibiliTranscript', () => {
       .mockResolvedValueOnce({ ok: true, json: async () => sub });
     const t = await fetchBilibiliTranscript('BV1', 42, fetcher as any);
     expect(t.videoId).toBe('BV1');
+    expect(t.title).toBe('T');
+    expect(t.trackKind).toBe('uploaded');
+    expect(t.language).toBe('zh-CN');
     expect(t.segments[0].text).toBe('hi');
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    expect(fetcher.mock.calls[0][0]).toBe('https://api.bilibili.com/x/player/v2?bvid=BV1&cid=42');
+    expect(fetcher.mock.calls[0][1]).toEqual({ credentials: 'include' });
     expect(fetcher.mock.calls[1][0]).toBe('https://a/b.json');
+    expect(fetcher.mock.calls[1][1]).toEqual({ credentials: 'include' });
+  });
+
+  it('ai- lan track → trackKind auto', async () => {
+    const player = { code: 0, data: { title: 'T', subtitle: { subtitles: [{ lan: 'ai-zh', subtitle_url: '//a/b.json' }] } } };
+    const fetcher = vi.fn()
+      .mockResolvedValueOnce({ ok: true, json: async () => player })
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ body: [{ from: 0, to: 1, content: 'x' }] }) });
+    const t = await fetchBilibiliTranscript('BV1', 1, fetcher as any);
+    expect(t.trackKind).toBe('auto');
+    expect(t.language).toBe('ai-zh');
   });
 
   it('code -101 → NEED_LOGIN', async () => {
     const fetcher = vi.fn(async () => ({ ok: true, json: async () => ({ code: -101 }) }));
     await expectErr(fetchBilibiliTranscript('BV1', 1, fetcher as any), 'NEED_LOGIN');
+  });
+
+  it('other non-zero api code → FETCH_FAILED with code in message', async () => {
+    const fetcher = vi.fn(async () => ({ ok: true, json: async () => ({ code: -404 }) }));
+    await expectErr(fetchBilibiliTranscript('BV1', 1, fetcher as any), 'FETCH_FAILED', 'code=-404');
   });
 
   it('player/v2 non-ok → FETCH_FAILED with status', async () => {

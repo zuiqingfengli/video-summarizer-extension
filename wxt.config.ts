@@ -8,7 +8,7 @@ export default defineConfig({
     host_permissions: [
       '*://*.youtube.com/*',
       '*://*.bilibili.com/*',
-      'https://aisubtitle.hdslb.com/*',
+      '*://*.hdslb.com/*',
     ],
     optional_host_permissions: ['*://*/*'],
   },
