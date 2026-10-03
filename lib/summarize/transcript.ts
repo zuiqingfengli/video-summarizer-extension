@@ -6,16 +6,17 @@ export const CHUNK_MAX = 24_000;       // map-reduce 每块字符上限
 export interface TranscriptChunk { start: number; text: string }
 
 export function fmtTs(sec: number): string {
-  const s = Math.max(0, Math.floor(sec));
+  const s = Number.isFinite(sec) ? Math.max(0, Math.floor(sec)) : 0;
   const m = Math.floor(s / 60), h = Math.floor(m / 60);
   const mm = String(m % 60).padStart(2, '0'), ss = String(s % 60).padStart(2, '0');
   return h ? `${h}:${mm}:${ss}` : `${m}:${ss}`;
 }
 
 export function formatSegments(segs: TranscriptSegment[]): string {
-  return segs.map(s => `[${fmtTs(s.start)}] ${s.text}`).join('\n');
+  return segs.map(s => `[${fmtTs(s.start)}] ${s.text.replace(/\s+/g, ' ').trim()}`).join('\n');
 }
 
+// P1 简化：纯字符贪心切块（假设输入按时间升序），语义边界切块留待后续版本
 export function chunkSegments(segs: TranscriptSegment[], maxChars = CHUNK_MAX): TranscriptChunk[] {
   const chunks: TranscriptChunk[] = [];
   let cur: TranscriptSegment[] = [], len = 0;
