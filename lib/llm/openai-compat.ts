@@ -25,9 +25,11 @@ export class OpenAICompatProvider implements LLMProvider {
           messages: [{ role: 'system', content: system }, { role: 'user', content: user }],
           temperature: 0.3, stream: false,
         }),
+        signal: AbortSignal.timeout(60_000), // Chrome 103+；超时抛 AbortError，落入下方 catch 归一化为 LLM_FAILED
       });
     } catch (e) {
-      // 网络层异常（断网、CORS、DNS）统一归类 LLM_FAILED，避免被上层兜底成 FETCH_FAILED
+      if (e instanceof VideoSummaryError) throw e; // 注入的 fetcher 已归类时不再重复包装
+      // 网络层异常（断网、CORS、DNS、超时）统一归类 LLM_FAILED，避免被上层兜底成 FETCH_FAILED
       throw new VideoSummaryError('LLM_FAILED', `LLM 网络请求失败: ${String((e as Error)?.message ?? e).slice(0, 200)}`);
     }
     if (!res.ok) {
@@ -44,7 +46,7 @@ export class OpenAICompatProvider implements LLMProvider {
       throw new VideoSummaryError('LLM_FAILED', 'LLM 响应解析失败');
     }
     const text = j?.choices?.[0]?.message?.content;
-    if (!text) throw new VideoSummaryError('LLM_FAILED', '模型返回为空');
+    if (typeof text !== 'string' || !text) throw new VideoSummaryError('LLM_FAILED', '模型返回为空');
     return text;
   }
 }

@@ -29,6 +29,30 @@ describe('OpenAICompatProvider', () => {
       .rejects.toMatchObject({ code: 'LLM_FAILED' });
   });
 
+  it('throws LLM_FAILED when fetcher rejects (network error)', async () => {
+    const fetcher = vi.fn(async () => { throw new Error('conn refused'); });
+    await expect(new OpenAICompatProvider(cfg, fetcher as any).complete({ system: '', user: '' }))
+      .rejects.toMatchObject({ code: 'LLM_FAILED' });
+  });
+
+  it('throws LLM_FAILED with status when error body is unreadable', async () => {
+    const fetcher = vi.fn(async () => ({
+      ok: false, status: 502,
+      text: async () => { throw new Error('stream broken'); },
+    }));
+    await expect(new OpenAICompatProvider(cfg, fetcher as any).complete({ system: '', user: '' }))
+      .rejects.toMatchObject({ code: 'LLM_FAILED', message: expect.stringContaining('502') });
+  });
+
+  it('throws LLM_FAILED when res.json() rejects', async () => {
+    const fetcher = vi.fn(async () => ({
+      ok: true,
+      json: async () => { throw new Error('invalid json'); },
+    }));
+    await expect(new OpenAICompatProvider(cfg, fetcher as any).complete({ system: '', user: '' }))
+      .rejects.toMatchObject({ code: 'LLM_FAILED' });
+  });
+
   it('throws LLM_FAILED on empty content', async () => {
     const fetcher = vi.fn(async () => ({ ok: true, json: async () => ({ choices: [] }) }));
     await expect(new OpenAICompatProvider(cfg, fetcher as any).complete({ system: '', user: '' }))
