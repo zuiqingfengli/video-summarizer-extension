@@ -1,4 +1,5 @@
 import type { LLMProvider, Prompt, Summary, TranscriptResult, TranscriptSegment } from '../types';
+import { VideoSummaryError } from '../types';
 import { CHUNK_MAX, SINGLE_CALL_MAX, chunkSegments, formatSegments } from './transcript';
 import { buildFinalPrompt, buildNotesPrompt, buildReducePrompt, buildRepairPrompt } from './prompt';
 import { parseSummaryJson, snapChapters } from './parse';
@@ -9,12 +10,17 @@ const DEFAULT_LIMITS: Limits = { singleCallMax: SINGLE_CALL_MAX, chunkMax: CHUNK
 export async function summarizeTranscript(
   provider: LLMProvider, t: TranscriptResult, lang: 'zh' | 'en', limits: Partial<Limits> = {},
 ): Promise<Summary> {
+  if (!t.segments.length) throw new VideoSummaryError('NO_CAPTIONS', '字幕内容为空');
   const { singleCallMax, chunkMax } = { ...DEFAULT_LIMITS, ...limits };
   const full = formatSegments(t.segments);
   if (full.length <= singleCallMax) {
     return callAndParse(provider, buildFinalPrompt(full, lang), t.segments, lang);
   }
   const chunks = chunkSegments(t.segments, chunkMax);
+  // 只切出 1 块时等价于单次调用，跳过 notes+reduce 节省两次请求
+  if (chunks.length === 1) {
+    return callAndParse(provider, buildFinalPrompt(chunks[0].text, lang), t.segments, lang);
+  }
   const notes: string[] = [];
   for (const [i, c] of chunks.entries()) {
     notes.push(await provider.complete(buildNotesPrompt(c, i + 1, chunks.length, lang)));
@@ -24,14 +30,20 @@ export async function summarizeTranscript(
 
 async function callAndParse(provider: LLMProvider, prompt: Prompt, segs: TranscriptSegment[], lang: 'zh' | 'en'): Promise<Summary> {
   const raw = await provider.complete(prompt);
+  const degraded: Summary = { tldr: '', keyPoints: [], chapters: [], rawText: raw };
   try {
     return snapChapters(parseSummaryJson(raw), segs);
   } catch {
-    const raw2 = await provider.complete(buildRepairPrompt(raw, lang));
+    let raw2: string;
+    try {
+      raw2 = await provider.complete(buildRepairPrompt(raw, lang));
+    } catch {
+      return degraded; // repair 调用本身失败（网络异常等）同样降级
+    }
     try {
       return snapChapters(parseSummaryJson(raw2), segs);
     } catch {
-      return { tldr: '', keyPoints: [], chapters: [], rawText: raw };
+      return degraded;
     }
   }
 }

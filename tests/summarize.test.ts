@@ -1,5 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import { summarizeTranscript } from '../lib/summarize';
+import { chunkSegments } from '../lib/summarize/transcript';
+import { VideoSummaryError } from '../lib/types';
 import type { LLMProvider, TranscriptResult } from '../lib/types';
 
 const provider = (fn: (user: string) => string): LLMProvider => ({
@@ -14,6 +16,8 @@ const t = (len: number): TranscriptResult => ({
 
 const okJson = JSON.stringify({ tldr: 'T', keyPoints: ['k'], chapters: [{ ts: 0, title: 'c', summary: 's' }] });
 
+const callUsers = (p: LLMProvider) => (p.complete as any).mock.calls.map((c: any[]) => c[0].user as string);
+
 describe('summarizeTranscript', () => {
   it('single call for short transcript', async () => {
     const p = provider(() => okJson);
@@ -23,11 +27,47 @@ describe('summarizeTranscript', () => {
   });
 
   it('map-reduce for long transcript', async () => {
-    const p = provider(u => (u.includes('分段笔记') ? okJson : 'note text'));
-    // 用极小阈值强制走 map-reduce 路径
-    const s = await summarizeTranscript(p, t(50), 'zh', { singleCallMax: 100, chunkMax: 500 });
+    const tr = t(50);
+    const chunks = chunkSegments(tr.segments, 500);
+    expect(chunks.length).toBe(13); // 固定数据：每块约 4 段 → 50 段切 13 块
+    // notes 调用返回带序号标记的笔记，reduce 调用返回最终 JSON
+    const p = provider(u => {
+      const m = u.match(/第 (\d+)\/\d+ 段字幕/);
+      return m ? `NOTE(${m[1]})` : okJson;
+    });
+    const s = await summarizeTranscript(p, tr, 'zh', { singleCallMax: 100, chunkMax: 500 });
     expect(s.tldr).toBe('T');
-    expect((p.complete as any).mock.calls.length).toBeGreaterThan(2); // notes + reduce
+    const users = callUsers(p);
+    // 总调用次数 = chunks 次 notes + 1 次 reduce
+    expect(users).toHaveLength(chunks.length + 1);
+    // notes 调用按 第1/N段 … 第N/N段 顺序传递
+    for (let i = 0; i < chunks.length; i++) {
+      expect(users[i]).toContain(`第 ${i + 1}/${chunks.length} 段字幕`);
+    }
+    // 最后一次 reduce 调用的 user 包含全部 notes 内容
+    const reduceUser = users[users.length - 1];
+    expect(reduceUser).toContain('分段笔记');
+    for (let i = 1; i <= chunks.length; i++) {
+      expect(reduceUser).toContain(`NOTE(${i})`);
+    }
+  });
+
+  it('single-chunk map-reduce shortcut uses one call', async () => {
+    const p = provider(() => okJson);
+    // full 超过 singleCallMax 走切块，但 chunkMax 足够大只切出 1 块 → 短路为单次调用
+    const s = await summarizeTranscript(p, t(5), 'zh', { singleCallMax: 10, chunkMax: 1_000_000 });
+    expect(s.tldr).toBe('T');
+    expect(p.complete).toHaveBeenCalledTimes(1);
+    const user = callUsers(p)[0];
+    expect(user).toContain('完整字幕');
+    expect(user).not.toContain('分段笔记');
+    expect(user).not.toContain('段字幕');
+  });
+
+  it('propagates provider network errors', async () => {
+    const p = provider(() => { throw new Error('network down'); });
+    // 网络异常不吞掉、不产生降级 Summary，直接 reject
+    await expect(summarizeTranscript(p, t(5), 'zh')).rejects.toThrow('network down');
   });
 
   it('retries once on bad json then succeeds', async () => {
@@ -42,5 +82,25 @@ describe('summarizeTranscript', () => {
     const p = provider(() => 'still not json');
     const s = await summarizeTranscript(p, t(5), 'zh');
     expect(s.rawText).toBe('still not json');
+  });
+
+  it('degrades to rawText when repair call rejects', async () => {
+    let n = 0;
+    const p = provider(() => {
+      n++;
+      if (n === 2) throw new Error('repair request failed');
+      return 'bad json';
+    });
+    const s = await summarizeTranscript(p, t(5), 'zh');
+    expect(s.rawText).toBe('bad json');
+    expect(p.complete).toHaveBeenCalledTimes(2);
+  });
+
+  it('throws NO_CAPTIONS on empty segments', async () => {
+    const p = provider(() => okJson);
+    const empty: TranscriptResult = { videoId: 'v', title: 't', trackKind: 'auto', segments: [] };
+    await expect(summarizeTranscript(p, empty, 'zh')).rejects.toThrow(VideoSummaryError);
+    await expect(summarizeTranscript(p, empty, 'zh')).rejects.toMatchObject({ code: 'NO_CAPTIONS' });
+    expect(p.complete).not.toHaveBeenCalled();
   });
 });
