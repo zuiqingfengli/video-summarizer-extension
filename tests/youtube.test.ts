@@ -1,5 +1,21 @@
 import { describe, it, expect } from 'vitest';
-import { parseJson3, extractJsonObject, getCaptionTracks, pickTrack } from '../lib/extractors/youtube';
+import {
+  parseJson3, extractJsonObject, getCaptionTracks, pickTrack,
+  fetchYouTubeTranscript, type CaptionTrack,
+} from '../lib/extractors/youtube';
+import { VideoSummaryError, type ErrorCode } from '../lib/types';
+
+async function expectErr(p: Promise<any>, code: ErrorCode, msgPart?: string) {
+  try {
+    await p;
+  } catch (e) {
+    expect(e).toBeInstanceOf(VideoSummaryError);
+    expect((e as VideoSummaryError).code).toBe(code);
+    if (msgPart) expect((e as Error).message).toContain(msgPart);
+    return;
+  }
+  throw new Error('expected promise to reject');
+}
 
 const json3 = { events: [
   { tStartMs: 1000, dDurationMs: 2000, segs: [{ utf8: 'hello ' }, { utf8: 'world' }] },
@@ -15,6 +31,11 @@ describe('parseJson3', () => {
     expect(segs[1].text).toBe('next line');
   });
   it('handles empty', () => { expect(parseJson3({})).toEqual([]); });
+  it('degrades on non-array events and segs', () => {
+    expect(parseJson3({ events: 'nope' })).toEqual([]);
+    expect(parseJson3({ events: [{ tStartMs: 0, segs: 'nope' }] })).toEqual([]);
+    expect(parseJson3(null)).toEqual([]);
+  });
 });
 
 describe('extractJsonObject', () => {
@@ -24,6 +45,27 @@ describe('extractJsonObject', () => {
   });
   it('returns null when marker missing', () => {
     expect(extractJsonObject('<html></html>', 'ytInitialPlayerResponse')).toBeNull();
+  });
+  it('does not end strings on escaped quotes', () => {
+    const html = `<script>var ytInitialPlayerResponse = {"a":"x\\"}y","b":2};</script>`;
+    expect(extractJsonObject(html, 'ytInitialPlayerResponse')).toEqual({ a: 'x"}y', b: 2 });
+  });
+  it('returns null for truncated JSON', () => {
+    expect(extractJsonObject('<script>var ytInitialPlayerResponse = {"a":1', 'ytInitialPlayerResponse'))
+      .toBeNull();
+  });
+  it('returns null for invalid JSON', () => {
+    expect(extractJsonObject('<script>var ytInitialPlayerResponse = {a:1};</script>', 'ytInitialPlayerResponse'))
+      .toBeNull();
+  });
+  it('retries later occurrence when first hit is only a reference', () => {
+    const html = '<script>if(window.ytInitialPlayerResponse){doit()}</script>'
+      + '<script>var ytInitialPlayerResponse = {"a":1};</script>';
+    expect(extractJsonObject(html, 'ytInitialPlayerResponse')).toEqual({ a: 1 });
+  });
+  it('falls through an unclosed first object to a later occurrence', () => {
+    const html = '<script>player = {"a":1</script><script>player = {"b":2};</script>';
+    expect(extractJsonObject(html, 'player =')).toEqual({ b: 2 });
   });
 });
 
@@ -36,6 +78,8 @@ describe('caption tracks', () => {
   it('getCaptionTracks reads renderer list', () => {
     expect(getCaptionTracks(pr)).toHaveLength(3);
     expect(getCaptionTracks({})).toEqual([]);
+    expect(getCaptionTracks({ captions: { playerCaptionsTracklistRenderer: { captionTracks: 'nope' } } }))
+      .toEqual([]);
   });
   it('pickTrack prefers uploaded over asr', () => {
     expect(pickTrack(getCaptionTracks(pr), 'en')!.baseUrl).toBe('https://t2');
@@ -45,5 +89,68 @@ describe('caption tracks', () => {
   });
   it('pickTrack falls back to first when lang missing', () => {
     expect(pickTrack(getCaptionTracks(pr), 'fr')!.baseUrl).toBe('https://t2');
+  });
+  it('pickTrack tolerates non-array input', () => {
+    expect(pickTrack(undefined as any)).toBeNull();
+    expect(pickTrack(null as any)).toBeNull();
+  });
+});
+
+describe('fetchYouTubeTranscript', () => {
+  const body = { events: [{ tStartMs: 0, dDurationMs: 500, segs: [{ utf8: 'hi' }] }] };
+  const tracks: CaptionTrack[] = [
+    { baseUrl: 'https://cap.test/asr', languageCode: 'en', kind: 'asr' },
+    { baseUrl: 'https://cap.test/up?x=1', languageCode: 'en' },
+  ];
+  const fetcherResponding = (res: any) => (async () => res) as unknown as typeof fetch;
+  const okJson = (b: any = body) => fetcherResponding({ ok: true, status: 200, json: async () => b });
+
+  it('throws NO_CAPTIONS when track list is empty', async () => {
+    await expectErr(fetchYouTubeTranscript('v', 't', [], undefined, okJson()), 'NO_CAPTIONS');
+  });
+  it('throws FETCH_FAILED with status on non-ok response', async () => {
+    const f = fetcherResponding({ ok: false, status: 403 });
+    await expectErr(fetchYouTubeTranscript('v', 't', tracks, undefined, f), 'FETCH_FAILED', '403');
+  });
+  it('throws NO_CAPTIONS when parsed segments are empty', async () => {
+    await expectErr(
+      fetchYouTubeTranscript('v', 't', tracks, undefined, okJson({ events: [] })), 'NO_CAPTIONS');
+  });
+  it('wraps res.json() failure as FETCH_FAILED', async () => {
+    const f = fetcherResponding({ ok: true, status: 200, json: async () => { throw new Error('bad'); } });
+    await expectErr(fetchYouTubeTranscript('v', 't', tracks, undefined, f), 'FETCH_FAILED', '字幕响应解析失败');
+  });
+  it('appends &fmt=json3 when baseUrl already has a query string', async () => {
+    let url = '';
+    const f = (async (u: any) => {
+      url = String(u);
+      return { ok: true, status: 200, json: async () => body };
+    }) as unknown as typeof fetch;
+    const r = await fetchYouTubeTranscript('v', 't', tracks, undefined, f); // 选中无 kind 的上传轨
+    expect(url.endsWith('&fmt=json3')).toBe(true);
+    expect(r.trackKind).toBe('uploaded');
+    expect(r.segments).toEqual([{ start: 0, duration: 0.5, text: 'hi' }]);
+    expect(r.language).toBe('en');
+  });
+  it('marks asr track as auto and joins with ?fmt=json3', async () => {
+    let url = '';
+    const f = (async (u: any) => {
+      url = String(u);
+      return { ok: true, status: 200, json: async () => body };
+    }) as unknown as typeof fetch;
+    const r = await fetchYouTubeTranscript('v', 't', [tracks[0]], undefined, f);
+    expect(url.endsWith('?fmt=json3')).toBe(true);
+    expect(r.trackKind).toBe('auto');
+  });
+  it('honours prefLang when picking a track', async () => {
+    let url = '';
+    const f = (async (u: any) => {
+      url = String(u);
+      return { ok: true, status: 200, json: async () => body };
+    }) as unknown as typeof fetch;
+    const withZh = [...tracks, { baseUrl: 'https://cap.test/zh', languageCode: 'zh' }];
+    const r = await fetchYouTubeTranscript('v', 't', withZh, 'zh', f);
+    expect(url).toBe('https://cap.test/zh?fmt=json3');
+    expect(r.language).toBe('zh');
   });
 });
