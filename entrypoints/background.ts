@@ -1,5 +1,37 @@
 import { defineBackground } from 'wxt/sandbox';
+import { browser } from 'wxt/browser';
+import { handleSummarize, type SummarizeRequest } from '../lib/summarize-service';
+import { getSettings, saveSettings } from '../lib/settings';
 
-// Scaffold placeholder so `wxt prepare` (postinstall) succeeds.
-// Replaced by the real message router in a later task.
-export default defineBackground(() => {});
+export default defineBackground(() => {
+  browser.runtime.onMessage.addListener((msg: any, _sender, sendResponse) => {
+    // 交给 offscreen 文档处理：不同步返回 true、也不响应——避免抢占响应通道。
+    // polyfill 类型要求监听器一致返回 true，这里实际想返回 undefined，故用 never 收窄。
+    if (msg?.target === 'nano-offscreen') return undefined as never;
+    (async () => {
+      try {
+        switch (msg?.type) {
+          case 'SUMMARIZE':
+            sendResponse(await handleSummarize(msg as SummarizeRequest));
+            break;
+          case 'GET_SETTINGS':
+            sendResponse({ ok: true, settings: await getSettings() });
+            break;
+          case 'SAVE_SETTINGS':
+            // 注意：permissions.request 不能在 service worker 中调用（Chrome 要求
+            // 用户手势上下文的扩展页面）。origin 权限申请由 options 页在保存按钮
+            // click handler 中直接调用 ensureEndpointPermission 完成。
+            await saveSettings(msg.settings);
+            sendResponse({ ok: true });
+            break;
+          default:
+            // 未知消息类型：显式响应，避免调用方 sendMessage 悬挂 pending。
+            sendResponse({ ok: false, code: 'FETCH_FAILED', message: 'unknown message type' });
+        }
+      } catch (e: any) {
+        sendResponse({ ok: false, code: 'FETCH_FAILED', message: String(e?.message ?? e) });
+      }
+    })();
+    return true;
+  });
+});

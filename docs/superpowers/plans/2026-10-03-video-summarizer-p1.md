@@ -1537,23 +1537,26 @@ export async function handleSummarize(req: SummarizeRequest, deps?: Partial<Deps
   };
   try {
     const settings = await d.getSettings();
-    const provider = await d.resolveProvider(settings);
+    // 缓存键身份从 settings 推导（providerKeyHint），不探测 provider——
+    // 缓存命中不应依赖 provider 存活（spec 5.6 "直接读缓存"）
+    const hint = providerKeyHint(settings);
     const key = cacheKey({
       source: req.source, videoId: req.videoId,
-      provider: provider.id,
-      model: provider.id === 'byok' ? settings.model : provider.id,
-      lang: settings.summaryLanguage,
+      provider: hint.provider, model: hint.model, lang: settings.summaryLanguage,
     });
     if (!req.regenerate) {
       const hit = await getCached(key, d.storage);
       if (hit) return { ok: true, summary: hit, fromCache: true };
     }
+    const provider = await d.resolveProvider(settings);
     const transcript = await d.fetchTranscript(req, settings);
     const summary = await summarizeTranscript(provider, transcript, settings.summaryLanguage);
-    await setCached(key, summary, d.storage);
+    // 降级结果（rawText）可能是瞬时故障，不缓存——下次应重试
+    if (!summary.rawText) await setCached(key, summary, d.storage);
     return { ok: true, summary };
   } catch (e: any) {
-    const code = e instanceof VideoSummaryError ? e.code : (e?.code ?? 'FETCH_FAILED');
+    const code = e instanceof VideoSummaryError ? e.code
+      : (typeof e?.code === 'string' && ERROR_CODES.has(e.code) ? e.code : 'FETCH_FAILED');
     return { ok: false, code, message: String(e?.message ?? e) };
   }
 }
