@@ -1,0 +1,47 @@
+import { describe, it, expect, vi } from 'vitest';
+import { handleSummarize } from '../lib/summarize-service';
+import { fakeStorage } from './fakes';
+import type { LLMProvider, TranscriptResult } from '../lib/types';
+
+const tr: TranscriptResult = {
+  videoId: 'v1', title: 'T', trackKind: 'auto',
+  segments: [{ start: 0, duration: 2, text: 'hello' }],
+};
+const okProvider: LLMProvider = {
+  id: 'byok', isAvailable: async () => true,
+  complete: async () => JSON.stringify({ tldr: 'T', keyPoints: [], chapters: [{ ts: 0, title: 'c', summary: 's' }] }),
+};
+
+const deps = (over: any = {}) => ({
+  fetchTranscript: vi.fn(async () => tr),
+  getSettings: async () => ({ providerMode: 'auto' as const, endpoint: '', apiKey: '', model: '', summaryLanguage: 'zh' as const, panelDefaultOpen: false }),
+  resolveProvider: async () => okProvider,
+  storage: fakeStorage() as any,
+  ...over,
+});
+
+describe('handleSummarize', () => {
+  it('returns summary on happy path', async () => {
+    const r = await handleSummarize({ source: 'youtube', videoId: 'v1' }, deps());
+    expect(r.ok).toBe(true);
+    if (r.ok) expect(r.summary.tldr).toBe('T');
+  });
+  it('caches by source+video+provider+lang', async () => {
+    const d = deps();
+    await handleSummarize({ source: 'youtube', videoId: 'v1' }, d);
+    const r2 = await handleSummarize({ source: 'youtube', videoId: 'v1' }, d);
+    expect(r2).toMatchObject({ ok: true, fromCache: true });
+    expect(d.fetchTranscript).toHaveBeenCalledTimes(1);
+  });
+  it('bypasses cache when regenerate', async () => {
+    const d = deps();
+    await handleSummarize({ source: 'youtube', videoId: 'v1' }, d);
+    await handleSummarize({ source: 'youtube', videoId: 'v1', regenerate: true }, d);
+    expect(d.fetchTranscript).toHaveBeenCalledTimes(2);
+  });
+  it('maps errors to {ok:false, code}', async () => {
+    const d = deps({ fetchTranscript: async () => { const e = new Error('x'); (e as any).code = 'NO_CAPTIONS'; throw e; } });
+    const r = await handleSummarize({ source: 'youtube', videoId: 'v1' }, d);
+    expect(r).toMatchObject({ ok: false, code: 'NO_CAPTIONS' });
+  });
+});
