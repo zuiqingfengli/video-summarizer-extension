@@ -5,6 +5,14 @@ import { GeminiNanoProvider } from './gemini-nano';
 
 export interface Deps { byok: LLMProvider; nano: LLMProvider }
 
+// 不探测即可确定的 provider 身份（缓存键用）：
+// byok 的 isAvailable 是纯配置检查，auto 模式的选择结果由配置完整推导
+export function providerKeyHint(settings: Settings): { provider: string; model: string } {
+  const byokReady = !!(settings.endpoint && settings.apiKey && settings.model);
+  const useByok = settings.providerMode === 'byok' || (settings.providerMode === 'auto' && byokReady);
+  return useByok ? { provider: 'byok', model: settings.model } : { provider: 'nano', model: 'nano' };
+}
+
 // 探测抛异常视为不可用（保住 auto 兜底；生产 provider 内部已 catch，这里防注入实现）
 const probe = (p: LLMProvider) => p.isAvailable().catch(() => false);
 

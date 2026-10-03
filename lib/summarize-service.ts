@@ -3,7 +3,7 @@ import type { Settings, Summary, TranscriptResult, VideoRef } from './types';
 import { VideoSummaryError } from './types';
 import { getSettings } from './settings';
 import { cacheKey, getCached, setCached } from './cache';
-import { resolveProvider } from './llm/router';
+import { resolveProvider, providerKeyHint } from './llm/router';
 import { fetchYouTubeTranscript, type CaptionTrack } from './extractors/youtube';
 import { fetchBilibiliTranscript } from './extractors/bilibili';
 import { summarizeTranscript } from './summarize';
@@ -23,6 +23,8 @@ export interface Deps {
   storage: Pick<typeof browser.storage.local, 'get' | 'set'>;
 }
 
+const ERROR_CODES = new Set(['NO_CAPTIONS', 'NEED_LOGIN', 'NO_PROVIDER', 'FETCH_FAILED', 'LLM_FAILED']);
+
 export const defaultFetchTranscript: Deps['fetchTranscript'] = async (req, settings) => {
   if (req.source === 'youtube') {
     return fetchYouTubeTranscript(req.videoId, req.title ?? '', req.tracks ?? [], settings.summaryLanguage);
@@ -40,23 +42,25 @@ export async function handleSummarize(req: SummarizeRequest, deps?: Partial<Deps
   };
   try {
     const settings = await d.getSettings();
-    const provider = await d.resolveProvider(settings);
+    // 缓存键身份从 settings 推导，不探测 provider——缓存命中不应依赖 provider 存活
+    const hint = providerKeyHint(settings);
     const key = cacheKey({
       source: req.source, videoId: req.videoId,
-      provider: provider.id,
-      model: provider.id === 'byok' ? settings.model : provider.id,
-      lang: settings.summaryLanguage,
+      provider: hint.provider, model: hint.model, lang: settings.summaryLanguage,
     });
     if (!req.regenerate) {
       const hit = await getCached(key, d.storage);
       if (hit) return { ok: true, summary: hit, fromCache: true };
     }
+    const provider = await d.resolveProvider(settings);
     const transcript = await d.fetchTranscript(req, settings);
     const summary = await summarizeTranscript(provider, transcript, settings.summaryLanguage);
-    await setCached(key, summary, d.storage);
+    // 降级结果（rawText）可能是瞬时故障导致，不缓存——下次打开应重试
+    if (!summary.rawText) await setCached(key, summary, d.storage);
     return { ok: true, summary };
   } catch (e: any) {
-    const code = e instanceof VideoSummaryError ? e.code : (e?.code ?? 'FETCH_FAILED');
+    const code = e instanceof VideoSummaryError ? e.code
+      : (typeof e?.code === 'string' && ERROR_CODES.has(e.code) ? e.code : 'FETCH_FAILED');
     return { ok: false, code, message: String(e?.message ?? e) };
   }
 }

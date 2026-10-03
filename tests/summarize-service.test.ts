@@ -44,4 +44,24 @@ describe('handleSummarize', () => {
     const r = await handleSummarize({ source: 'youtube', videoId: 'v1' }, d);
     expect(r).toMatchObject({ ok: false, code: 'NO_CAPTIONS' });
   });
+  it('serves cache even when provider becomes unavailable', async () => {
+    const d = deps();
+    await handleSummarize({ source: 'youtube', videoId: 'v1' }, d);
+    d.resolveProvider = async () => { throw new Error('provider dead'); };
+    const r2 = await handleSummarize({ source: 'youtube', videoId: 'v1' }, d);
+    expect(r2).toMatchObject({ ok: true, fromCache: true });
+  });
+  it('does not cache degraded rawText summaries', async () => {
+    const badProvider: LLMProvider = { id: 'byok', isAvailable: async () => true, complete: async () => 'not json at all' };
+    const d = deps({ resolveProvider: async () => badProvider });
+    const r1 = await handleSummarize({ source: 'youtube', videoId: 'v1' }, d);
+    expect(r1).toMatchObject({ ok: true });
+    await handleSummarize({ source: 'youtube', videoId: 'v1' }, d);
+    expect(d.fetchTranscript).toHaveBeenCalledTimes(2); // 降级结果未进缓存
+  });
+  it('maps unknown error codes to FETCH_FAILED', async () => {
+    const d = deps({ fetchTranscript: async () => { const e = new Error('x'); (e as any).code = 'ENOTFOUND'; throw e; } });
+    const r = await handleSummarize({ source: 'youtube', videoId: 'v1' }, d);
+    expect(r).toMatchObject({ ok: false, code: 'FETCH_FAILED' });
+  });
 });
