@@ -1363,7 +1363,7 @@ git add -A && git commit -m "feat: summarize service orchestration"
 
 ```ts
 // entrypoints/background.ts
-import { defineBackground } from 'wxt/utils/define-background';
+import { defineBackground } from 'wxt/sandbox';
 import { browser } from 'wxt/browser';
 import { handleSummarize, type SummarizeRequest } from '../lib/summarize-service';
 import { getSettings, saveSettings, ensureEndpointPermission } from '../lib/settings';
@@ -1619,7 +1619,7 @@ export class SummaryPanel {
 
 ```ts
 // entrypoints/content.ts
-import { defineContentScript } from 'wxt/utils/define-content-script';
+import { defineContentScript } from 'wxt/sandbox';
 import { probePage } from '../lib/page-probe';
 import { extractBvid } from '../lib/extractors/bilibili';
 import { getCaptionTracks } from '../lib/extractors/youtube';
