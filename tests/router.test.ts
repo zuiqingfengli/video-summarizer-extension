@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { resolveProvider } from '../lib/llm/router';
 import type { LLMProvider, Settings } from '../lib/types';
 import { DEFAULT_SETTINGS } from '../lib/settings';
@@ -18,8 +18,17 @@ describe('resolveProvider', () => {
     expect(p.id).toBe('nano');
   });
   it('explicit nano mode skips byok', async () => {
-    const p = await resolveProvider(s({ providerMode: 'nano' }), { byok: mk('byok', true), nano: mk('nano', true) });
+    const byokAvail = vi.fn(async () => true);
+    const p = await resolveProvider(s({ providerMode: 'nano' }), {
+      byok: { id: 'byok', isAvailable: byokAvail, complete: async () => '' },
+      nano: mk('nano', true),
+    });
     expect(p.id).toBe('nano');
+    expect(byokAvail).not.toHaveBeenCalled();
+  });
+  it('explicit nano unavailable throws NO_PROVIDER', async () => {
+    await expect(resolveProvider(s({ providerMode: 'nano' }), { byok: mk('byok', true), nano: mk('nano', false) }))
+      .rejects.toMatchObject({ code: 'NO_PROVIDER' });
   });
   it('explicit byok mode skips nano', async () => {
     const p = await resolveProvider(s({ providerMode: 'byok' }), { byok: mk('byok', true), nano: mk('nano', true) });
@@ -32,5 +41,12 @@ describe('resolveProvider', () => {
   it('throws NO_PROVIDER when nothing available', async () => {
     await expect(resolveProvider(s(), { byok: mk('byok', false), nano: mk('nano', false) }))
       .rejects.toMatchObject({ code: 'NO_PROVIDER' });
+  });
+  it('probe exception treated as unavailable, auto still falls back', async () => {
+    const p = await resolveProvider(s(), {
+      byok: { id: 'byok', isAvailable: async () => { throw new Error('boom'); }, complete: async () => '' },
+      nano: mk('nano', true),
+    });
+    expect(p.id).toBe('nano');
   });
 });
