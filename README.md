@@ -1,0 +1,47 @@
+# 视频总结
+
+一键为 YouTube / Bilibili 视频生成结构化总结的浏览器扩展：TL;DR + 要点 + 可点击跳转的时间戳章节。
+
+## 功能（P1）
+
+- 侧边面板（Shadow DOM 注入，不受页面样式影响）
+- 字幕提取：YouTube 上传/自动字幕（json3）、B站 CC 字幕（复用登录态）
+- 总结模型：
+  - **BYOK**：任意 OpenAI 兼容端点（DeepSeek、OpenAI、Gemini、Moonshot、通义、本地 Ollama 等），Key 仅存本机 `storage.local`
+  - **Gemini Nano**：Chrome 128+ 内置端侧模型，免配置兜底
+- 长视频自动分段总结再合并（map-reduce）
+- 章节时间戳点击跳转播放位置
+- 同视频缓存，可手动重新生成
+- 中/英文总结输出
+
+## 安装与加载
+
+```bash
+npm install
+npm run build   # 或 npm run zip 打包 zip
+```
+
+`chrome://extensions` → 打开「开发者模式」→「加载已解压的扩展程序」→ 选择 `.output/chrome-mv3`。
+
+首次使用：打开扩展「选项」页，选择模型来源（自动 / BYOK / Nano），BYOK 填 endpoint + key + model 保存（会请求对应域名权限）。
+
+## 开发
+
+```bash
+npm run dev        # 开发模式（HMR）
+npm test           # Vitest 单测
+npx tsc --noEmit   # 类型检查
+npx wxt build      # 构建 chrome-mv3
+```
+
+技术栈：WXT + TypeScript，Manifest V3。架构见 `docs/superpowers/specs/`。
+
+## 路线图
+
+- P2：思维导图、视频问答、Markdown/字幕导出
+- P3：轻后端 ASR 兜底 → 抖音/小红书/播客/本地文件
+- P4：多模态画面理解（无字幕视频兜底）
+
+## 手动验收
+
+见 `docs/manual-checklist.md`。
