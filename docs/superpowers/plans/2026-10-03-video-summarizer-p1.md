@@ -885,7 +885,8 @@ describe('summarizeTranscript', () => {
 
 ```ts
 // lib/summarize/index.ts
-import type { LLMProvider, Summary, TranscriptResult, TranscriptSegment } from '../types';
+import type { LLMProvider, Prompt, Summary, TranscriptResult, TranscriptSegment } from '../types';
+import { VideoSummaryError } from '../types';
 import { CHUNK_MAX, SINGLE_CALL_MAX, chunkSegments, formatSegments } from './transcript';
 import { buildFinalPrompt, buildNotesPrompt, buildReducePrompt, buildRepairPrompt } from './prompt';
 import { parseSummaryJson, snapChapters } from './parse';
@@ -897,11 +898,14 @@ export async function summarizeTranscript(
   provider: LLMProvider, t: TranscriptResult, lang: 'zh' | 'en', limits: Partial<Limits> = {},
 ): Promise<Summary> {
   const { singleCallMax, chunkMax } = { ...DEFAULT_LIMITS, ...limits };
+  // 空字幕防御
+  if (!t.segments.length) throw new VideoSummaryError('NO_CAPTIONS', '字幕内容为空');
   const full = formatSegments(t.segments);
-  if (full.length <= singleCallMax) {
+  const chunks = full.length <= singleCallMax ? [] : chunkSegments(t.segments, chunkMax);
+  // 短字幕或仅产出一块时，直接单次调用
+  if (chunks.length <= 1) {
     return callAndParse(provider, buildFinalPrompt(full, lang), t.segments, lang);
   }
-  const chunks = chunkSegments(t.segments, chunkMax);
   const notes: string[] = [];
   for (const [i, c] of chunks.entries()) {
     notes.push(await provider.complete(buildNotesPrompt(c, i + 1, chunks.length, lang)));
@@ -909,16 +913,18 @@ export async function summarizeTranscript(
   return callAndParse(provider, buildReducePrompt(notes.join('\n\n'), lang), t.segments, lang);
 }
 
-async function callAndParse(provider: LLMProvider, prompt: { system: string; user: string }, segs: TranscriptSegment[], lang: 'zh' | 'en'): Promise<Summary> {
+async function callAndParse(provider: LLMProvider, prompt: Prompt, segs: TranscriptSegment[], lang: 'zh' | 'en'): Promise<Summary> {
+  const degraded: Summary = { tldr: '', keyPoints: [], chapters: [], rawText: '' };
   const raw = await provider.complete(prompt);
+  degraded.rawText = raw;
   try {
     return snapChapters(parseSummaryJson(raw), segs);
   } catch {
-    const raw2 = await provider.complete(buildRepairPrompt(raw, lang));
     try {
+      const raw2 = await provider.complete(buildRepairPrompt(raw, lang));
       return snapChapters(parseSummaryJson(raw2), segs);
     } catch {
-      return { tldr: '', keyPoints: [], chapters: [], rawText: raw };
+      return degraded; // repair 输出非法或 repair 调用本身失败，都降级为 rawText
     }
   }
 }
