@@ -1,0 +1,89 @@
+import { describe, it, expect, vi } from 'vitest';
+import {
+  extractBvid, parseBilibiliSubtitle, normalizeSubUrl, fetchBilibiliTranscript,
+} from '../lib/extractors/bilibili';
+import { VideoSummaryError, type ErrorCode } from '../lib/types';
+
+async function expectErr(p: Promise<any>, code: ErrorCode, msgPart?: string) {
+  try {
+    await p;
+  } catch (e) {
+    expect(e).toBeInstanceOf(VideoSummaryError);
+    expect((e as VideoSummaryError).code).toBe(code);
+    if (msgPart) expect((e as Error).message).toContain(msgPart);
+    return;
+  }
+  throw new Error('expected promise to reject');
+}
+
+it('extractBvid from url', () => {
+  expect(extractBvid('https://www.bilibili.com/video/BV1xx411c7mD?p=2')).toBe('BV1xx411c7mD');
+  expect(extractBvid('https://example.com')).toBeNull();
+});
+
+it('parseBilibiliSubtitle maps body', () => {
+  const segs = parseBilibiliSubtitle({ body: [{ from: 1.5, to: 3, content: '第一句' }, { from: 3, to: 5, content: '' }] });
+  expect(segs).toEqual([{ start: 1.5, duration: 1.5, text: '第一句' }]);
+});
+
+it('parseBilibiliSubtitle degrades on non-array body', () => {
+  expect(parseBilibiliSubtitle({ body: 'nope' })).toEqual([]);
+  expect(parseBilibiliSubtitle(null)).toEqual([]);
+  expect(parseBilibiliSubtitle({})).toEqual([]);
+});
+
+it('normalizeSubUrl handles protocol-relative', () => {
+  expect(normalizeSubUrl('//aisubtitle.hdslb.com/x.json')).toBe('https://aisubtitle.hdslb.com/x.json');
+  expect(normalizeSubUrl('http://a/b.json')).toBe('http://a/b.json');
+});
+
+describe('fetchBilibiliTranscript', () => {
+  it('no subtitles → NO_CAPTIONS', async () => {
+    const fetcher = vi.fn(async () => ({ ok: true, json: async () => ({ code: 0, data: { subtitle: { subtitles: [] } } }) }));
+    await expect(fetchBilibiliTranscript('BV1', 123, fetcher as any))
+      .rejects.toMatchObject({ code: 'NO_CAPTIONS' });
+  });
+
+  it('happy path', async () => {
+    const player = { code: 0, data: { title: 'T', subtitle: { subtitles: [{ lan: 'zh-CN', subtitle_url: '//a/b.json' }] } } };
+    const sub = { body: [{ from: 0, to: 2, content: 'hi' }] };
+    const fetcher = vi.fn()
+      .mockResolvedValueOnce({ ok: true, json: async () => player })
+      .mockResolvedValueOnce({ ok: true, json: async () => sub });
+    const t = await fetchBilibiliTranscript('BV1', 42, fetcher as any);
+    expect(t.videoId).toBe('BV1');
+    expect(t.segments[0].text).toBe('hi');
+    expect(fetcher.mock.calls[1][0]).toBe('https://a/b.json');
+  });
+
+  it('code -101 → NEED_LOGIN', async () => {
+    const fetcher = vi.fn(async () => ({ ok: true, json: async () => ({ code: -101 }) }));
+    await expectErr(fetchBilibiliTranscript('BV1', 1, fetcher as any), 'NEED_LOGIN');
+  });
+
+  it('player/v2 non-ok → FETCH_FAILED with status', async () => {
+    const fetcher = vi.fn(async () => ({ ok: false, status: 412 }));
+    await expectErr(fetchBilibiliTranscript('BV1', 1, fetcher as any), 'FETCH_FAILED', '412');
+  });
+
+  it('player/v2 json parse failure → FETCH_FAILED', async () => {
+    const fetcher = vi.fn(async () => ({ ok: true, json: async () => { throw new Error('bad'); } }));
+    await expectErr(fetchBilibiliTranscript('BV1', 1, fetcher as any), 'FETCH_FAILED');
+  });
+
+  it('subtitle request non-ok → FETCH_FAILED', async () => {
+    const player = { code: 0, data: { subtitle: { subtitles: [{ lan: 'zh', subtitle_url: '//a/b.json' }] } } };
+    const fetcher = vi.fn()
+      .mockResolvedValueOnce({ ok: true, json: async () => player })
+      .mockResolvedValueOnce({ ok: false, status: 403 });
+    await expectErr(fetchBilibiliTranscript('BV1', 1, fetcher as any), 'FETCH_FAILED', '403');
+  });
+
+  it('empty parsed segments → NO_CAPTIONS', async () => {
+    const player = { code: 0, data: { subtitle: { subtitles: [{ lan: 'zh', subtitle_url: '//a/b.json' }] } } };
+    const fetcher = vi.fn()
+      .mockResolvedValueOnce({ ok: true, json: async () => player })
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ body: [] }) });
+    await expectErr(fetchBilibiliTranscript('BV1', 1, fetcher as any), 'NO_CAPTIONS');
+  });
+});
