@@ -18,8 +18,23 @@ describe('parseSummaryJson', () => {
   it('tolerates missing fields', () => {
     expect(parseSummaryJson('{}')).toEqual({ tldr: '', keyPoints: [], chapters: [] });
   });
+  it('throws on non-object top level', () => {
+    expect(() => parseSummaryJson('null')).toThrow();
+    expect(() => parseSummaryJson('[1,2,3]')).toThrow();
+    expect(() => parseSummaryJson('"text"')).toThrow();
+    expect(() => parseSummaryJson('42')).toThrow();
+    expect(() => parseSummaryJson('true')).toThrow();
+  });
+  it('recovers json object embedded in surrounding prose', () => {
+    expect(parseSummaryJson('前面废话 {"tldr":"x"} 后面废话').tldr).toBe('x');
+  });
+  it('filters non-object chapter entries', () => {
+    const s = parseSummaryJson('{"chapters":[null,{"ts":5,"title":"a","summary":"b"},"x",42]}');
+    expect(s.chapters).toEqual([{ ts: 5, title: 'a', summary: 'b' }]);
+  });
   it('throws on garbage', () => {
     expect(() => parseSummaryJson('not json')).toThrow();
+    expect(() => parseSummaryJson('前面废话，没有对象')).toThrow();
   });
 });
 
