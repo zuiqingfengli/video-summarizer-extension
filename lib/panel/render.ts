@@ -7,7 +7,7 @@ export function escapeHtml(s: string): string {
 
 export function renderChaptersHtml(chapters: Chapter[]): string {
   return chapters.map(c =>
-    `<button class="vs-chapter" data-ts="${c.ts}"><span class="vs-ts">${fmtTs(c.ts)}</span><b>${escapeHtml(c.title)}</b><p>${escapeHtml(c.summary)}</p></button>`
+    `<button class="vs-chapter" data-ts="${Number(c.ts) || 0}"><span class="vs-ts">${fmtTs(c.ts)}</span><b>${escapeHtml(c.title)}</b><p>${escapeHtml(c.summary)}</p></button>`
   ).join('');
 }
 

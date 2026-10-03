@@ -105,7 +105,7 @@ export class SummaryPanel {
   async summarize(regenerate = false) {
     if (this.destroyed) return;
     // 防并发：请求进行中不重复发起（避免重复付费调用）；重开的面板仅恢复 loading 态
-    if (this.inFlight) { this.showLoading(); return; }
+    if (this.inFlight) { this.showLoading(); this.setRegenDisabled(true); return; }
     this.inFlight = true;
     this.state = 'loading';
     this.setRegenDisabled(true);
@@ -147,7 +147,10 @@ export class SummaryPanel {
   }
 
   private seek(ts: number) {
-    const v = document.querySelector('video');
+    // 页面可能含多个 video（广告/预览），优先取主播放器容器内的
+    const v = document.querySelector<HTMLVideoElement>('#movie_player video')
+      ?? document.querySelector<HTMLVideoElement>('.bpx-player-container video')
+      ?? document.querySelector<HTMLVideoElement>('video');
     if (v) { v.currentTime = ts; void v.play(); }
   }
 }

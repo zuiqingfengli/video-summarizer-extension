@@ -7,7 +7,7 @@ import { SummaryPanel } from '../lib/panel/panel';
 export default defineContentScript({
   matches: ['*://*.youtube.com/watch*', '*://*.bilibili.com/video/*'],
   main() {
-    let currentVideo = '';
+    let currentVideoId: string | null = null;
     let panel: SummaryPanel | null = null;
 
     const isYoutube = location.hostname.includes('youtube.com');
@@ -17,7 +17,8 @@ export default defineContentScript({
       if (isYoutube) {
         const videoId = new URLSearchParams(location.search).get('v') ?? '';
         let pr = await probePage<any>(
-          'window.ytInitialPlayerResponse ?? document.querySelector("#movie_player")?.getPlayerResponse?.()'
+          // getPlayerResponse 始终反映当前播放器实例（SPA 换视频后全局变量可能仍是旧视频的）
+          'document.querySelector("#movie_player")?.getPlayerResponse?.() ?? window.ytInitialPlayerResponse'
         );
         if (!pr) {
           // CSP 拦截 inline script 时的兜底：抓当前页 HTML 解析内嵌 playerResponse
@@ -43,23 +44,20 @@ export default defineContentScript({
     };
 
     const check = () => {
-      const key = location.href;
-      if (key === currentVideo) return;
-      currentVideo = key;
       const videoId = isYoutube
         ? new URLSearchParams(location.search).get('v')
         : extractBvid(location.href);
-      if (videoId && !panel) {
-        panel = new SummaryPanel(getPayload);
-      } else if (!videoId && panel) {
-        panel.destroy();
-        panel = null;
-      }
+      // videoId 未变（含仅参数变化）不重建；换视频/离开视频页销毁旧面板，
+      // panel.destroyed 会阻断在飞请求把旧视频结果写进新面板
+      if (videoId === currentVideoId) return;
+      currentVideoId = videoId;
+      panel?.destroy();
+      panel = videoId ? new SummaryPanel(getPayload) : null;
     };
 
-    // SPA 导航：YouTube 有 yt-navigate-finish；B站用轮询兜底
+    // SPA 导航：YouTube 有 yt-navigate-finish；B站无可靠事件，用轮询兜底
     window.addEventListener('yt-navigate-finish', check);
-    setInterval(check, 1500);
+    if (!isYoutube) setInterval(check, 1500);
     check();
   },
 });
