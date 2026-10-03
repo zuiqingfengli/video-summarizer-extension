@@ -2,7 +2,7 @@ export interface TranscriptSegment { start: number; duration: number; text: stri
 export type VideoSource = 'youtube' | 'bilibili';
 export interface VideoRef { source: VideoSource; videoId: string; cid?: number; title?: string }
 export interface TranscriptResult {
-  videoId: string; title: string; source: 'uploaded' | 'auto'; language?: string;
+  videoId: string; title: string; trackKind: 'uploaded' | 'auto'; language?: string;
   segments: TranscriptSegment[];
 }
 export interface Chapter { ts: number; title: string; summary: string }
@@ -16,7 +16,11 @@ export interface LLMProvider {
 export type ProviderMode = 'auto' | 'byok' | 'nano';
 export interface Settings {
   providerMode: ProviderMode; endpoint: string; apiKey: string; model: string;
-  summaryLanguage: 'zh' | 'en';
+  summaryLanguage: 'zh' | 'en'; panelDefaultOpen: boolean;
+}
+export interface KVStore {
+  get(key: string | string[]): Promise<Record<string, any>>;
+  set(items: Record<string, any>): Promise<void>;
 }
 export type ErrorCode = 'NO_CAPTIONS' | 'NEED_LOGIN' | 'NO_PROVIDER' | 'FETCH_FAILED' | 'LLM_FAILED';
 export class VideoSummaryError extends Error {

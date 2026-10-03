@@ -1,30 +1,42 @@
 import { browser } from 'wxt/browser';
-import type { Settings } from './types';
+import type { KVStore, Settings } from './types';
 
-export const DEFAULT_SETTINGS: Settings = {
+export const DEFAULT_SETTINGS: Settings = Object.freeze({
   providerMode: 'auto',
   endpoint: 'https://api.deepseek.com',
   apiKey: '',
   model: 'deepseek-chat',
   summaryLanguage: 'zh',
-};
+  panelDefaultOpen: false,
+});
 const KEY = 'settings';
-type Store = Pick<typeof browser.storage.local, 'get' | 'set'>;
 
-export async function getSettings(storage: Store = browser.storage.local): Promise<Settings> {
+export async function getSettings(storage: KVStore = browser.storage.local): Promise<Settings> {
   const raw = await storage.get(KEY);
-  return { ...DEFAULT_SETTINGS, ...(raw?.[KEY] ?? {}) };
+  const saved = raw?.[KEY];
+  return { ...DEFAULT_SETTINGS, ...(typeof saved === 'object' && saved !== null ? saved : {}) };
 }
-export async function saveSettings(s: Settings, storage: Store = browser.storage.local) {
+export async function saveSettings(s: Settings, storage: KVStore = browser.storage.local) {
   await storage.set({ [KEY]: s });
 }
 export function endpointOrigin(endpoint: string): string | null {
-  try { return new URL(endpoint).origin; } catch { return null; }
+  try {
+    const u = new URL(endpoint);
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return null;
+    return `${u.protocol}//${u.hostname}`;
+  } catch { return null; }
 }
-export async function ensureEndpointPermission(endpoint: string): Promise<boolean> {
+// 注意：permissions.request 必须在用户手势上下文（options 页点击）中调用，
+// 在 service worker 中调用会被 Chrome 拒绝——调用方约束见 options 页保存逻辑。
+export async function ensureEndpointPermission(
+  endpoint: string,
+  perms: Pick<typeof browser.permissions, 'contains' | 'request'> = browser.permissions,
+): Promise<boolean> {
   const origin = endpointOrigin(endpoint);
-  if (!origin || !browser.permissions) return false;
-  const perm = { origins: [`${origin}/*`] };
-  if (await browser.permissions.contains(perm)) return true;
-  return browser.permissions.request(perm);
+  if (!origin || !perms) return false;
+  try {
+    const perm = { origins: [`${origin}/*`] };
+    if (await perms.contains(perm)) return true;
+    return await perms.request(perm);
+  } catch { return false; }
 }

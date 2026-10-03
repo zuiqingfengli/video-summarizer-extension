@@ -157,7 +157,7 @@ export interface TranscriptSegment { start: number; duration: number; text: stri
 export type VideoSource = 'youtube' | 'bilibili';
 export interface VideoRef { source: VideoSource; videoId: string; cid?: number; title?: string }
 export interface TranscriptResult {
-  videoId: string; title: string; source: 'uploaded' | 'auto'; language?: string;
+  videoId: string; title: string; trackKind: 'uploaded' | 'auto'; language?: string;
   segments: TranscriptSegment[];
 }
 export interface Chapter { ts: number; title: string; summary: string }
@@ -171,7 +171,11 @@ export interface LLMProvider {
 export type ProviderMode = 'auto' | 'byok' | 'nano';
 export interface Settings {
   providerMode: ProviderMode; endpoint: string; apiKey: string; model: string;
-  summaryLanguage: 'zh' | 'en';
+  summaryLanguage: 'zh' | 'en'; panelDefaultOpen: boolean;
+}
+export interface KVStore {
+  get(key: string | string[]): Promise<Record<string, any>>;
+  set(items: Record<string, any>): Promise<void>;
 }
 export type ErrorCode = 'NO_CAPTIONS' | 'NEED_LOGIN' | 'NO_PROVIDER' | 'FETCH_FAILED' | 'LLM_FAILED';
 export class VideoSummaryError extends Error {
@@ -272,14 +276,25 @@ export async function saveSettings(s: Settings, storage: Store = browser.storage
   await storage.set({ [KEY]: s });
 }
 export function endpointOrigin(endpoint: string): string | null {
-  try { return new URL(endpoint).origin; } catch { return null; }
+  try {
+    const u = new URL(endpoint);
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return null;
+    return `${u.protocol}//${u.hostname}`;
+  } catch { return null; }
 }
-export async function ensureEndpointPermission(endpoint: string): Promise<boolean> {
+// 注意：permissions.request 必须在用户手势上下文（options 页点击）中调用，
+// 在 service worker 中调用会被 Chrome 拒绝——调用方约束见 options 页保存逻辑。
+export async function ensureEndpointPermission(
+  endpoint: string,
+  perms: Pick<typeof browser.permissions, 'contains' | 'request'> = browser.permissions,
+): Promise<boolean> {
   const origin = endpointOrigin(endpoint);
-  if (!origin || !browser.permissions) return false;
-  const perm = { origins: [`${origin}/*`] };
-  if (await browser.permissions.contains(perm)) return true;
-  return browser.permissions.request(perm);
+  if (!origin || !perms) return false;
+  try {
+    const perm = { origins: [`${origin}/*`] };
+    if (await perms.contains(perm)) return true;
+    return await perms.request(perm);
+  } catch { return false; }
 }
 ```
 
@@ -442,7 +457,7 @@ export async function fetchYouTubeTranscript(
   if (!segments.length) throw new VideoSummaryError('NO_CAPTIONS', '字幕内容为空');
   return {
     videoId, title, segments,
-    source: track.kind === 'asr' ? 'auto' : 'uploaded',
+    trackKind: track.kind === 'asr' ? 'auto' : 'uploaded',
     language: track.languageCode,
   };
 }
@@ -539,7 +554,7 @@ export async function fetchBilibiliTranscript(
   if (!subRes.ok) throw new VideoSummaryError('FETCH_FAILED', `字幕请求失败 ${subRes.status}`);
   const segments = parseBilibiliSubtitle(await subRes.json());
   if (!segments.length) throw new VideoSummaryError('NO_CAPTIONS', '字幕内容为空');
-  return { videoId: bvid, title: j?.data?.title ?? '', source: 'uploaded', language: subs[0].lan, segments };
+  return { videoId: bvid, title: j?.data?.title ?? '', trackKind: 'uploaded', language: subs[0].lan, segments };
 }
 ```
 
@@ -825,7 +840,7 @@ const provider = (fn: (user: string) => string): LLMProvider => ({
 });
 
 const t = (len: number): TranscriptResult => ({
-  videoId: 'v', title: 't', source: 'auto',
+  videoId: 'v', title: 't', trackKind: 'auto',
   segments: Array.from({ length: len }, (_, i) => ({ start: i * 5, duration: 5, text: 'word '.repeat(20) })),
 });
 
@@ -1237,7 +1252,7 @@ import { fakeStorage } from './fakes';
 import type { LLMProvider, TranscriptResult } from '../lib/types';
 
 const tr: TranscriptResult = {
-  videoId: 'v1', title: 'T', source: 'auto',
+  videoId: 'v1', title: 'T', trackKind: 'auto',
   segments: [{ start: 0, duration: 2, text: 'hello' }],
 };
 const okProvider: LLMProvider = {
@@ -1247,7 +1262,7 @@ const okProvider: LLMProvider = {
 
 const deps = (over: any = {}) => ({
   fetchTranscript: vi.fn(async () => tr),
-  getSettings: async () => ({ providerMode: 'auto', endpoint: '', apiKey: '', model: '', summaryLanguage: 'zh' }),
+  getSettings: async () => ({ providerMode: 'auto' as const, endpoint: '', apiKey: '', model: '', summaryLanguage: 'zh' as const, panelDefaultOpen: false }),
   resolveProvider: async () => okProvider,
   storage: fakeStorage() as any,
   ...over,
@@ -1329,7 +1344,12 @@ export async function handleSummarize(req: SummarizeRequest, deps?: Partial<Deps
   try {
     const settings = await d.getSettings();
     const provider = await d.resolveProvider(settings);
-    const key = cacheKey({ source: req.source, videoId: req.videoId, provider: provider.id, lang: settings.summaryLanguage });
+    const key = cacheKey({
+      source: req.source, videoId: req.videoId,
+      provider: provider.id,
+      model: provider.id === 'byok' ? settings.model : provider.id,
+      lang: settings.summaryLanguage,
+    });
     if (!req.regenerate) {
       const hit = await getCached(key, d.storage);
       if (hit) return { ok: true, summary: hit, fromCache: true };
@@ -1366,7 +1386,7 @@ git add -A && git commit -m "feat: summarize service orchestration"
 import { defineBackground } from 'wxt/sandbox';
 import { browser } from 'wxt/browser';
 import { handleSummarize, type SummarizeRequest } from '../lib/summarize-service';
-import { getSettings, saveSettings, ensureEndpointPermission } from '../lib/settings';
+import { getSettings, saveSettings } from '../lib/settings';
 
 export default defineBackground(() => {
   browser.runtime.onMessage.addListener((msg: any, _sender, sendResponse) => {
@@ -1380,15 +1400,13 @@ export default defineBackground(() => {
           case 'GET_SETTINGS':
             sendResponse({ ok: true, settings: await getSettings() });
             break;
-          case 'SAVE_SETTINGS': {
+          case 'SAVE_SETTINGS':
+            // 注意：permissions.request 不能在 service worker 中调用（Chrome 要求
+            // 用户手势上下文的扩展页面）。origin 权限申请由 options 页在保存按钮
+            // click handler 中直接调用 ensureEndpointPermission 完成。
             await saveSettings(msg.settings);
-            // BYOK：按需申请 endpoint origin 权限（optional_host_permissions *://*/*）
-            const granted = msg.settings.endpoint && msg.settings.apiKey
-              ? await ensureEndpointPermission(msg.settings.endpoint)
-              : true;
-            sendResponse({ ok: true, permissionGranted: granted });
+            sendResponse({ ok: true });
             break;
-          }
         }
       } catch (e: any) {
         sendResponse({ ok: false, code: 'FETCH_FAILED', message: String(e?.message ?? e) });
@@ -1745,6 +1763,7 @@ button{margin-top:18px;padding:9px 20px;background:#2563eb;color:#fff;border:0;b
 </fieldset>
 <label>总结语言
 <select id="lang"><option value="zh">中文</option><option value="en">English</option></select></label>
+<label><input type="checkbox" id="panelOpen" style="width:auto"> 打开视频页时自动展开面板</label>
 <button id="save">保存</button><span id="status"></span>
 <script type="module" src="./main.ts"></script></body></html>
 ```
@@ -1752,7 +1771,7 @@ button{margin-top:18px;padding:9px 20px;background:#2563eb;color:#fff;border:0;b
 ```ts
 // entrypoints/options/main.ts
 import { browser } from 'wxt/browser';
-import { DEFAULT_SETTINGS } from '../../lib/settings';
+import { DEFAULT_SETTINGS, ensureEndpointPermission } from '../../lib/settings';
 import type { Settings } from '../../lib/types';
 
 const $ = <T extends HTMLElement = HTMLInputElement>(id: string) => document.getElementById(id) as T;
@@ -1765,6 +1784,7 @@ async function load() {
   $('apiKey').value = s.apiKey;
   $('model').value = s.model;
   $('lang').value = s.summaryLanguage;
+  ($('panelOpen') as unknown as HTMLInputElement).checked = s.panelDefaultOpen;
   const preset = $('preset') as unknown as HTMLSelectElement;
   preset.value = [...preset.options].some(o => o.value === s.endpoint) ? s.endpoint : '';
 }
@@ -1778,11 +1798,16 @@ $('save').addEventListener('click', async () => {
     apiKey: $('apiKey').value.trim(),
     model: $('model').value.trim(),
     summaryLanguage: $('lang').value as 'zh' | 'en',
+    panelDefaultOpen: ($('panelOpen') as unknown as HTMLInputElement).checked,
   };
+  // 权限申请必须在用户手势中（此处即 click handler），不能在 service worker。
+  let permissionNote = '';
+  if (settings.apiKey && settings.endpoint) {
+    const granted = await ensureEndpointPermission(settings.endpoint);
+    if (!granted) permissionNote = '（endpoint 权限未授予，BYOK 请求可能失败）';
+  }
   const res = await browser.runtime.sendMessage({ type: 'SAVE_SETTINGS', settings });
-  $('status').textContent = res?.ok
-    ? (res.permissionGranted === false ? '已保存（endpoint 权限未授予，BYOK 可能失败）' : '已保存')
-    : '保存失败';
+  $('status').textContent = res?.ok ? `已保存${permissionNote}` : '保存失败';
   setTimeout(() => ($('status').textContent = ''), 4000);
 });
 
