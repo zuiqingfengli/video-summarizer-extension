@@ -899,22 +899,22 @@ export async function summarizeTranscript(
   const { singleCallMax, chunkMax } = { ...DEFAULT_LIMITS, ...limits };
   const full = formatSegments(t.segments);
   if (full.length <= singleCallMax) {
-    return callAndParse(provider, buildFinalPrompt(full, lang), t.segments);
+    return callAndParse(provider, buildFinalPrompt(full, lang), t.segments, lang);
   }
   const chunks = chunkSegments(t.segments, chunkMax);
   const notes: string[] = [];
   for (const [i, c] of chunks.entries()) {
-    notes.push(await provider.complete(buildNotesPrompt(c, i + 1, chunks.length)));
+    notes.push(await provider.complete(buildNotesPrompt(c, i + 1, chunks.length, lang)));
   }
-  return callAndParse(provider, buildReducePrompt(notes.join('\n\n'), lang), t.segments);
+  return callAndParse(provider, buildReducePrompt(notes.join('\n\n'), lang), t.segments, lang);
 }
 
-async function callAndParse(provider: LLMProvider, prompt: { system: string; user: string }, segs: TranscriptSegment[]): Promise<Summary> {
+async function callAndParse(provider: LLMProvider, prompt: { system: string; user: string }, segs: TranscriptSegment[], lang: 'zh' | 'en'): Promise<Summary> {
   const raw = await provider.complete(prompt);
   try {
     return snapChapters(parseSummaryJson(raw), segs);
   } catch {
-    const raw2 = await provider.complete(buildRepairPrompt(raw));
+    const raw2 = await provider.complete(buildRepairPrompt(raw, lang));
     try {
       return snapChapters(parseSummaryJson(raw2), segs);
     } catch {
