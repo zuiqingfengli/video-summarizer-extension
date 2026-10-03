@@ -64,4 +64,13 @@ describe('handleSummarize', () => {
     const r = await handleSummarize({ source: 'youtube', videoId: 'v1' }, d);
     expect(r).toMatchObject({ ok: false, code: 'FETCH_FAILED' });
   });
+  it('bilibili pages with different cid use different cache keys', async () => {
+    const d = deps();
+    await handleSummarize({ source: 'bilibili', videoId: 'BV1', cid: 100 }, d);
+    await handleSummarize({ source: 'bilibili', videoId: 'BV1', cid: 200 }, d);
+    expect(d.fetchTranscript).toHaveBeenCalledTimes(2); // 分 P 不串缓存
+    const r = await handleSummarize({ source: 'bilibili', videoId: 'BV1', cid: 100 }, d);
+    expect(r).toMatchObject({ ok: true, fromCache: true });
+    expect(d.fetchTranscript).toHaveBeenCalledTimes(2);
+  });
 });

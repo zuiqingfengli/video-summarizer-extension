@@ -28,11 +28,19 @@ export async function summarizeTranscript(
   return callAndParse(provider, buildReducePrompt(notes.join('\n\n'), lang), t.segments, lang);
 }
 
+// 合法但语义为空的 JSON（'{}' 等，内容过滤/模型跑偏 schema 的常见失败模式）
+// 不算解析成功，走 repair→degrade 路径，避免把空结果当真结果缓存
+function tryParse(raw: string, segs: TranscriptSegment[]): Summary {
+  const s = snapChapters(parseSummaryJson(raw), segs);
+  if (!s.tldr && !s.keyPoints.length && !s.chapters.length) throw new Error('empty summary');
+  return s;
+}
+
 async function callAndParse(provider: LLMProvider, prompt: Prompt, segs: TranscriptSegment[], lang: 'zh' | 'en'): Promise<Summary> {
   const raw = await provider.complete(prompt);
   const degraded: Summary = { tldr: '', keyPoints: [], chapters: [], rawText: raw };
   try {
-    return snapChapters(parseSummaryJson(raw), segs);
+    return tryParse(raw, segs);
   } catch {
     let raw2: string;
     try {
@@ -41,7 +49,7 @@ async function callAndParse(provider: LLMProvider, prompt: Prompt, segs: Transcr
       return degraded; // repair 调用本身失败（网络异常等）同样降级
     }
     try {
-      return snapChapters(parseSummaryJson(raw2), segs);
+      return tryParse(raw2, segs);
     } catch {
       return degraded;
     }

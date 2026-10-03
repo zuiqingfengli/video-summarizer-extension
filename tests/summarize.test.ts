@@ -96,6 +96,20 @@ describe('summarizeTranscript', () => {
     expect(p.complete).toHaveBeenCalledTimes(2);
   });
 
+  it('treats empty-json {} as parse failure and retries', async () => {
+    let n = 0;
+    const p = provider(() => { n++; return n === 1 ? '{}' : okJson; });
+    const s = await summarizeTranscript(p, t(5), 'zh');
+    expect(s.tldr).toBe('T');
+    expect(p.complete).toHaveBeenCalledTimes(2); // 空 JSON 触发了 repair
+  });
+
+  it('degrades to rawText when both responses are empty-json', async () => {
+    const p = provider(() => '{}');
+    const s = await summarizeTranscript(p, t(5), 'zh');
+    expect(s.rawText).toBe('{}');
+  });
+
   it('throws NO_CAPTIONS on empty segments', async () => {
     const p = provider(() => okJson);
     const empty: TranscriptResult = { videoId: 'v', title: 't', trackKind: 'auto', segments: [] };

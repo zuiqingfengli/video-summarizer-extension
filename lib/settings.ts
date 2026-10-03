@@ -17,7 +17,16 @@ export async function getSettings(storage: KVStore = browser.storage.local): Pro
   return { ...DEFAULT_SETTINGS, ...(typeof saved === 'object' && saved !== null ? saved : {}) };
 }
 export async function saveSettings(s: Settings, storage: KVStore = browser.storage.local) {
-  await storage.set({ [KEY]: s });
+  // 字段白名单归一化：SAVE_SETTINGS 消息可被任意扩展上下文伪造，不能信任 options 页的校验
+  const clean: Settings = {
+    providerMode: s?.providerMode === 'byok' || s?.providerMode === 'nano' ? s.providerMode : 'auto',
+    endpoint: typeof s?.endpoint === 'string' ? s.endpoint : '',
+    apiKey: typeof s?.apiKey === 'string' ? s.apiKey : '',
+    model: typeof s?.model === 'string' ? s.model : '',
+    summaryLanguage: s?.summaryLanguage === 'en' ? 'en' : 'zh',
+    panelDefaultOpen: !!s?.panelDefaultOpen,
+  };
+  await storage.set({ [KEY]: clean });
 }
 export function endpointOrigin(endpoint: string): string | null {
   try {

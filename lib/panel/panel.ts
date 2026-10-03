@@ -39,7 +39,7 @@ export class SummaryPanel {
 
   constructor(private getPayload: () => Promise<any>) {
     this.root = document.createElement('div');
-    this.shadow = this.root.attachShadow({ mode: 'open' });
+    this.shadow = this.root.attachShadow({ mode: 'closed' }); // closed：防页面脚本合成点击触发付费调用
     const style = document.createElement('style');
     style.textContent = CSS;
     this.shadow.appendChild(style);

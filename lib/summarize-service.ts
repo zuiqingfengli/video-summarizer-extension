@@ -44,8 +44,10 @@ export async function handleSummarize(req: SummarizeRequest, deps?: Partial<Deps
     const settings = await d.getSettings();
     // 缓存键身份从 settings 推导，不探测 provider——缓存命中不应依赖 provider 存活
     const hint = providerKeyHint(settings);
+    // B站多 P 视频共享 bvid，cid 必须并入缓存键，否则分 P 互相串缓存
+    const vid = req.source === 'bilibili' && req.cid ? `${req.videoId}-c${req.cid}` : req.videoId;
     const key = cacheKey({
-      source: req.source, videoId: req.videoId,
+      source: req.source, videoId: vid,
       provider: hint.provider, model: hint.model, lang: settings.summaryLanguage,
     });
     if (!req.regenerate) {
@@ -56,7 +58,8 @@ export async function handleSummarize(req: SummarizeRequest, deps?: Partial<Deps
     const transcript = await d.fetchTranscript(req, settings);
     const summary = await summarizeTranscript(provider, transcript, settings.summaryLanguage);
     // 降级结果（rawText）可能是瞬时故障导致，不缓存——下次打开应重试
-    if (!summary.rawText) await setCached(key, summary, d.storage);
+    // setCached 失败（配额满/序列化错误）不应把成功结果变成报错
+    if (!summary.rawText) await setCached(key, summary, d.storage).catch(() => {});
     return { ok: true, summary };
   } catch (e: any) {
     const code = e instanceof VideoSummaryError ? e.code
