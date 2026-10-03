@@ -1,0 +1,24 @@
+export interface TranscriptSegment { start: number; duration: number; text: string }
+export type VideoSource = 'youtube' | 'bilibili';
+export interface VideoRef { source: VideoSource; videoId: string; cid?: number; title?: string }
+export interface TranscriptResult {
+  videoId: string; title: string; source: 'uploaded' | 'auto'; language?: string;
+  segments: TranscriptSegment[];
+}
+export interface Chapter { ts: number; title: string; summary: string }
+export interface Summary { tldr: string; keyPoints: string[]; chapters: Chapter[]; rawText?: string }
+export interface Prompt { system: string; user: string }
+export interface LLMProvider {
+  id: string;
+  isAvailable(): Promise<boolean>;
+  complete(p: Prompt): Promise<string>;
+}
+export type ProviderMode = 'auto' | 'byok' | 'nano';
+export interface Settings {
+  providerMode: ProviderMode; endpoint: string; apiKey: string; model: string;
+  summaryLanguage: 'zh' | 'en';
+}
+export type ErrorCode = 'NO_CAPTIONS' | 'NEED_LOGIN' | 'NO_PROVIDER' | 'FETCH_FAILED' | 'LLM_FAILED';
+export class VideoSummaryError extends Error {
+  constructor(public code: ErrorCode, message: string) { super(message); this.name = 'VideoSummaryError'; }
+}

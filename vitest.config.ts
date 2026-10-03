@@ -1,2 +1,7 @@
 import { defineConfig } from 'vitest/config';
-export default defineConfig({ test: { environment: 'node', include: ['tests/**/*.test.ts'], passWithNoTests: true } });
+import { WxtVitest } from 'wxt/testing';
+
+export default defineConfig(async () => ({
+  plugins: [await WxtVitest()],
+  test: { environment: 'node', include: ['tests/**/*.test.ts'], passWithNoTests: true },
+}));
