@@ -1,0 +1,41 @@
+import type { Prompt } from '../types';
+import type { TranscriptChunk } from './transcript';
+
+const SCHEMA = `严格只输出 JSON（不要 markdown 代码块），结构：
+{"tldr":"一句话总结","keyPoints":["要点"],"chapters":[{"ts":123,"title":"章节标题","summary":"该章节要点"}]}
+chapters.ts 必须是字幕中出现的时间点（秒数）。`;
+
+const LANG = { zh: '请用中文输出所有文本。', en: 'Write all output in English.' };
+
+export function buildFinalPrompt(transcript: string, lang: 'zh' | 'en'): Prompt {
+  return {
+    system: `你是视频内容总结助手。用户给你带 [mm:ss] 时间戳的视频字幕。
+${LANG[lang]}
+${SCHEMA}`,
+    user: `以下是完整字幕：\n${transcript}`,
+  };
+}
+
+export function buildNotesPrompt(chunk: TranscriptChunk | string, index: number, total: number): Prompt {
+  const text = typeof chunk === 'string' ? chunk : chunk.text;
+  return {
+    system: `你是视频内容笔记助手。提取该段字幕的关键信息，保留重要时间点 [mm:ss]。${LANG.zh} 输出要点列表（纯文本，不用 JSON）。`,
+    user: `这是第 ${index}/${total} 段字幕：\n${text}`,
+  };
+}
+
+export function buildReducePrompt(notes: string, lang: 'zh' | 'en'): Prompt {
+  return {
+    system: `你是视频内容总结助手。用户给你一份按时间顺序的多段视频笔记。
+${LANG[lang]}
+${SCHEMA}`,
+    user: `以下是分段笔记，请合并为最终总结：\n${notes}`,
+  };
+}
+
+export function buildRepairPrompt(broken: string): Prompt {
+  return {
+    system: `把用户给出的内容修复为合法 JSON 并输出，不得改变含义。${SCHEMA.replace('严格只输出 JSON（不要 markdown 代码块），结构：', '目标结构：')}`,
+    user: broken,
+  };
+}
