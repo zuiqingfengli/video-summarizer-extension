@@ -2,7 +2,7 @@ import { defineContentScript } from 'wxt/sandbox';
 import { browser } from 'wxt/browser';
 import { probePage } from '../lib/page-probe';
 import { extractBvid } from '../lib/extractors/bilibili';
-import { extractJsonObject, getCaptionTracks, pickTrack, parseJson3 } from '../lib/extractors/youtube';
+import { extractJsonObject, getCaptionTracks, pickTrack, parseJson3, json3Url, getTranscriptParams, parseGetTranscript } from '../lib/extractors/youtube';
 import { SummaryPanel } from '../lib/panel/panel';
 import type { TranscriptSegment } from '../lib/types';
 
@@ -45,10 +45,9 @@ export default defineContentScript({
         let segments: TranscriptSegment[] = [];
         let capFetchError = '';
         if (track) {
-          const sep = track.baseUrl.includes('?') ? '&' : '?';
-          const url = `${track.baseUrl}${sep}fmt=json3`;
+          // fmt=json3 必须覆写而非追加：部分 baseUrl 自带 fmt=srv3，重复参数被忽略会返回 XML
           try {
-            const res = await fetch(url);
+            const res = await fetch(json3Url(track.baseUrl));
             const text = res.ok ? await res.text() : '';
             if (!res.ok) capFetchError = `HTTP ${res.status}`;
             else if (!text) capFetchError = 'empty body';
@@ -61,6 +60,29 @@ export default defineContentScript({
           }
         }
         if (!segments.length && track && !capFetchError) capFetchError = 'parsed-empty';
+
+        // timedtext 放空（exp=xpe → 需 PO Token）→ 走 Innertube get_transcript，
+        // 即播放器"显示文字稿"面板的官方 API，params token 在 engagementPanels 里
+        if (!segments.length) {
+          const params = getTranscriptParams(pr);
+          const cfg = await probePage<any>(
+            "window.ytcfg?.get ? { k: window.ytcfg.get('INNERTUBE_API_KEY'), v: window.ytcfg.get('INNERTUBE_CLIENT_VERSION') } : null"
+          );
+          if (params && cfg?.k) {
+            const j = await fetch(`https://www.youtube.com/youtubei/v1/get_transcript?key=${cfg.k}`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                context: { client: { clientName: 'WEB', clientVersion: cfg.v, hl: 'en' } },
+                params,
+              }),
+            }).then(r => (r.ok ? r.json() : null)).catch(() => null);
+            if (j) segments = parseGetTranscript(j);
+            if (!segments.length) capFetchError += ' | get_transcript empty';
+          } else {
+            capFetchError += ` | no transcript params/ytcfg`;
+          }
+        }
         return {
           source: 'youtube', videoId, title, tracks, segments, capFetchError,
           trackKind: track?.kind === 'asr' ? 'auto' : 'uploaded',

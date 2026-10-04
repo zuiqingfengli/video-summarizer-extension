@@ -1,7 +1,8 @@
 import { describe, it, expect } from 'vitest';
 import {
   parseJson3, extractJsonObject, getCaptionTracks, pickTrack,
-  fetchYouTubeTranscript, type CaptionTrack,
+  fetchYouTubeTranscript, json3Url, getTranscriptParams, parseGetTranscript,
+  type CaptionTrack,
 } from '../lib/extractors/youtube';
 import { VideoSummaryError, type ErrorCode } from '../lib/types';
 
@@ -152,5 +153,71 @@ describe('fetchYouTubeTranscript', () => {
     const r = await fetchYouTubeTranscript('v', 't', withZh, 'zh', f);
     expect(url).toBe('https://cap.test/zh?fmt=json3');
     expect(r.language).toBe('zh');
+  });
+});
+
+describe('json3Url', () => {
+  it('appends fmt=json3 to query-less url', () => {
+    expect(json3Url('https://x/api/timedtext?v=1')).toBe('https://x/api/timedtext?v=1&fmt=json3');
+  });
+  it('overwrites existing fmt=srv3 instead of duplicating', () => {
+    const u = json3Url('https://www.youtube.com/api/timedtext?v=1&fmt=srv3&lang=en');
+    expect(u).toContain('fmt=json3');
+    expect(u).not.toContain('srv3');
+    expect((u.match(/fmt=/g) ?? [])).toHaveLength(1);
+  });
+  it('keeps other params intact', () => {
+    const u = json3Url('https://x/t?v=abc&fmt=vtt&signature=SIG&exp=xpe');
+    expect(u).toContain('v=abc');
+    expect(u).toContain('signature=SIG');
+    expect(u).toContain('exp=xpe');
+    expect(u).toContain('fmt=json3');
+  });
+  it('invalid url falls back to string surgery', () => {
+    const u = json3Url('not a url?fmt=vtt&x=1');
+    expect(u).toContain('fmt=json3');
+    expect(u).not.toContain('vtt');
+  });
+});
+
+describe('getTranscriptParams', () => {
+  const mkPr = (params: string | undefined) => ({
+    engagementPanels: [
+      { other: 1 },
+      { engagementPanelSectionListRenderer: { content: { continuationItemRenderer: { continuationEndpoint: { getTranscriptEndpoint: { params } } } } } },
+    ],
+  });
+  it('extracts params from engagement panel', () => {
+    expect(getTranscriptParams(mkPr('TOKEN123'))).toBe('TOKEN123');
+  });
+  it('returns empty when missing', () => {
+    expect(getTranscriptParams(mkPr(undefined))).toBe('');
+    expect(getTranscriptParams({})).toBe('');
+    expect(getTranscriptParams({ engagementPanels: 'nope' })).toBe('');
+  });
+});
+
+describe('parseGetTranscript', () => {
+  const gt = {
+    actions: [{ updateEngagementPanelAction: { content: { transcriptRenderer: { body: { transcriptBodyRenderer: { cueGroups: [
+      { transcriptCueGroupRenderer: { cues: [
+        { transcriptCueRenderer: { startMs: '1000', durationMs: '2000', cue: { simpleText: 'hello world' } } },
+        { transcriptCueRenderer: { startMs: '3500', durationMs: '500', cue: { runs: [{ text: 'next' }, { text: ' line' }] } } },
+      ] } } },
+      { transcriptCueGroupRenderer: { cues: [
+        { transcriptCueRenderer: { startMs: '5000', durationMs: '0', cue: { simpleText: '  ' } } },
+      ] } },
+    ] } } } } } }],
+  };
+  it('parses cueGroups to segments', () => {
+    const segs = parseGetTranscript(gt);
+    expect(segs).toHaveLength(2);
+    expect(segs[0]).toEqual({ start: 1, duration: 2, text: 'hello world' });
+    expect(segs[1]).toEqual({ start: 3.5, duration: 0.5, text: 'next line' });
+  });
+  it('degrades on malformed input', () => {
+    expect(parseGetTranscript({})).toEqual([]);
+    expect(parseGetTranscript(null)).toEqual([]);
+    expect(parseGetTranscript({ actions: [{}] })).toEqual([]);
   });
 });

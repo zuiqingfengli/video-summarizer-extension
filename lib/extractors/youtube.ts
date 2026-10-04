@@ -54,14 +54,67 @@ export function pickTrack(tracks: CaptionTrack[], prefLang?: string): CaptionTra
   return pool[0];
 }
 
+// baseUrl 可能自带 fmt=srv3，再追加 fmt=json3 会参数重复被 YouTube 忽略而返回 XML——
+// 必须先删掉旧 fmt 再设置 json3。
+export function json3Url(baseUrl: string): string {
+  try {
+    const u = new URL(baseUrl);
+    u.searchParams.delete('fmt');
+    u.searchParams.set('fmt', 'json3');
+    return u.toString();
+  } catch {
+    // 非法 URL 保底：手工去 fmt 再追加
+    const clean = baseUrl.replace(/([?&])fmt=[^&]*&?/g, (m, p1) => (p1 === '?' ? '?' : ''));
+    return `${clean}${clean.includes('?') ? '&' : '?'}fmt=json3`;
+  }
+}
+
+// Innertube get_transcript：transcript params token 在 playerResponse 的
+// engagementPanels 里（播放器"显示文字稿"面板的数据源）。timedtext 被 PO Token
+// 放空时的替代路线。
+export function getTranscriptParams(pr: any): string {
+  const panels = pr?.engagementPanels;
+  if (!Array.isArray(panels)) return '';
+  for (const p of panels) {
+    const params = p?.engagementPanelSectionListRenderer?.content
+      ?.continuationItemRenderer?.continuationEndpoint?.getTranscriptEndpoint?.params;
+    if (typeof params === 'string' && params) return params;
+  }
+  return '';
+}
+
+export function parseGetTranscript(j: any): TranscriptSegment[] {
+  const groups = j?.actions?.[0]?.updateEngagementPanelAction?.content
+    ?.transcriptRenderer?.body?.transcriptBodyRenderer?.cueGroups;
+  if (!Array.isArray(groups)) return [];
+  const out: TranscriptSegment[] = [];
+  for (const g of groups) {
+    const cues = g?.transcriptCueGroupRenderer?.cues;
+    if (!Array.isArray(cues)) continue;
+    for (const c of cues) {
+      const r = c?.transcriptCueRenderer;
+      const raw = r?.cue?.simpleText
+        ?? (Array.isArray(r?.cue?.runs) ? r.cue.runs.map((x: any) => x?.text ?? '').join('') : '');
+      const text = String(raw).replace(/\s+/g, ' ').trim();
+      if (text) {
+        out.push({
+          start: (Number(r?.startMs) || 0) / 1000,
+          duration: Math.max(0, Number(r?.durationMs) || 0) / 1000,
+          text,
+        });
+      }
+    }
+  }
+  return out;
+}
+
 export async function fetchYouTubeTranscript(
   videoId: string, title: string, tracks: CaptionTrack[], prefLang?: string,
   fetcher: typeof fetch = fetch,
 ): Promise<TranscriptResult> {
   const track = pickTrack(tracks, prefLang);
   if (!track) throw new VideoSummaryError('NO_CAPTIONS', '该视频没有可用字幕');
-  const sep = track.baseUrl.includes('?') ? '&' : '?';
-  const res = await fetcher(`${track.baseUrl}${sep}fmt=json3`);
+  const res = await fetcher(json3Url(track.baseUrl));
   if (!res.ok) throw new VideoSummaryError('FETCH_FAILED', `字幕请求失败 ${res.status}`);
   let json: any;
   try {
