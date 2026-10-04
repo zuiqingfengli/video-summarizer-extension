@@ -1,4 +1,4 @@
-<!doctype html><html><head><meta charset="utf-8"><title>__MSG_optTitle__</title>
+<!doctype html><html><head><meta charset="utf-8"><title>Options</title>
 <style>
 :root{--bg:#fff;--fg:#171717;--muted:#6b7280;--border:#e8e8e8;--card:#f7f7f8;--hover:#efefef;--accent:#2563eb;--err:#b91c1c;--ok:#059669}
 @media (prefers-color-scheme:dark){
@@ -35,40 +35,40 @@ button.ghost:hover{background:var(--hover);opacity:1}
 #history .hdel:hover{background:var(--hover);opacity:1}
 #history .empty{color:var(--muted);padding:8px 0;font-size:13px}
 </style></head><body>
-<h1>__MSG_extName__</h1>
-<p class="sub">__MSG_optSub__</p>
-<fieldset><legend>__MSG_optProviderMode__</legend>
-<label><input type="radio" name="mode" value="auto"> __MSG_modeAuto__</label>
-<label><input type="radio" name="mode" value="byok"> __MSG_modeByok__</label>
-<label><input type="radio" name="mode" value="nano"> __MSG_modeNano__</label>
+<h1 data-i18n="extName"></h1>
+<p class="sub" data-i18n="optSub"></p>
+<fieldset><legend data-i18n="optProviderMode"></legend>
+<label><input type="radio" name="mode" value="auto"> <span data-i18n="modeAuto"></span></label>
+<label><input type="radio" name="mode" value="byok"> <span data-i18n="modeByok"></span></label>
+<label><input type="radio" name="mode" value="nano"> <span data-i18n="modeNano"></span></label>
 </fieldset>
-<fieldset><legend>__MSG_optByok__</legend>
-<label>__MSG_labelProvider__
+<fieldset><legend data-i18n="optByok"></legend>
+<label><span data-i18n="labelProvider"></span>
 <select id="preset">
 <option value="https://api.deepseek.com">DeepSeek</option>
 <option value="https://api.openai.com">OpenAI</option>
 <option value="https://generativelanguage.googleapis.com/v1beta/openai">Gemini</option>
 <option value="https://api.moonshot.cn">Moonshot Kimi</option>
 <option value="https://dashscope.aliyuncs.com/compatible-mode">Qwen</option>
-<option value="">__MSG_presetCustom__</option>
+<option value="" data-i18n="presetCustom"></option>
 </select></label>
-<label>Endpoint <input id="endpoint" type="text" placeholder="https://api.deepseek.com"><span class="hint">__MSG_hintEndpoint__</span></label>
-<label>API Key <input id="apiKey" type="password" placeholder="sk-..."><span class="hint">__MSG_hintApiKey__</span></label>
-<label>__MSG_labelModel__ <input id="model" type="text" placeholder="deepseek-chat"></label>
+<label>Endpoint <input id="endpoint" type="text" placeholder="https://api.deepseek.com"><span class="hint" data-i18n="hintEndpoint"></span></label>
+<label>API Key <input id="apiKey" type="password" placeholder="sk-..."><span class="hint" data-i18n="hintApiKey"></span></label>
+<label><span data-i18n="labelModel"></span> <input id="model" type="text" placeholder="deepseek-chat"></label>
 </fieldset>
-<fieldset><legend>__MSG_optPrefs__</legend>
-<label>__MSG_labelLang__
+<fieldset><legend data-i18n="optPrefs"></legend>
+<label><span data-i18n="labelLang"></span>
 <select id="lang"><option value="zh">中文</option><option value="en">English</option></select></label>
-<label><input type="checkbox" id="panelOpen"> __MSG_labelPanelOpen__</label>
-<label><input type="checkbox" id="autoSum"> __MSG_labelAutoSum__</label>
+<label><input type="checkbox" id="panelOpen"> <span data-i18n="labelPanelOpen"></span></label>
+<label><input type="checkbox" id="autoSum"> <span data-i18n="labelAutoSum"></span></label>
 </fieldset>
 <div class="btnrow">
-<button id="save">__MSG_btnSave__</button>
-<button id="clearCache" class="ghost">__MSG_btnClearCache__</button>
+<button id="save" data-i18n="btnSave"></button>
+<button id="clearCache" class="ghost" data-i18n="btnClearCache"></button>
 <span id="status"></span>
 </div>
-<p class="hint">__MSG_hintClearCache__</p>
-<fieldset><legend>__MSG_optHistory__</legend>
-<div id="history"><p class="empty">__MSG_loading__</p></div>
+<p class="hint" data-i18n="hintClearCache"></p>
+<fieldset><legend data-i18n="optHistory"></legend>
+<div id="history"><p class="empty" data-i18n="loading"></p></div>
 </fieldset>
 <script type="module" src="./main.ts"></script></body></html>

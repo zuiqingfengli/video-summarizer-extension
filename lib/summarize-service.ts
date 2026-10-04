@@ -161,7 +161,8 @@ export async function handleAsk(req: AskRequest, deps?: Partial<Deps>): Promise<
     const answer = await provider.complete(buildQaPrompt(context, req.question, settings.summaryLanguage));
     // QA 历史持久化（仅成功回答）：面板重开可回放——竞品拿来当卖点，成本一行
     // 键用 transcriptKey（含 source 前缀），与 sum/mm 命名空间风格一致且跨平台防碰撞
-    appendQaHistory(d.storage, `qa:${transcriptKey(req.source, req.videoId, req.cid, req.p)}`, req.question.trim(), answer);
+    // 必须 await：sendResponse 后 SW 可能被挂起，游离 promise 里的写入会丢
+    await appendQaHistory(d.storage, `qa:${transcriptKey(req.source, req.videoId, req.cid, req.p)}`, req.question.trim(), answer);
     return { ok: true, answer };
   } catch (e: any) {
     return errorResult(e);

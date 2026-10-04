@@ -4,7 +4,12 @@ import { deleteHistoryEntry, listHistory } from '../../lib/history';
 import { t } from '../../lib/i18n';
 import type { Settings } from '../../lib/types';
 
+// Chrome 只在 manifest 里自动替换 __MSG_——HTML 页面需 JS 自行填充（data-i18n 约定）
 document.documentElement.lang = browser.i18n.getUILanguage();
+document.title = t('optTitle');
+document.querySelectorAll<HTMLElement>('[data-i18n]').forEach(el => {
+  el.textContent = t(el.dataset.i18n!);
+});
 
 const $ = <T extends HTMLElement = HTMLInputElement>(id: string) => document.getElementById(id) as T;
 

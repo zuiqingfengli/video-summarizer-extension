@@ -158,6 +158,8 @@ export class SummaryPanel {
     if (this.shadow.querySelector('.vs-panel')) return; // 已打开（含 autoOpen 与点击竞态）
     if (document.fullscreenElement) return;           // 全屏中不展开（FAB 此时也已隐藏）
     this.shadow.querySelector('.vs-fab')?.remove();
+    // close() 销毁面板 DOM——懒加载标志一并重置，否则导图/字幕/问答历史重开后空视图
+    this.mmLoaded = this.ccLoaded = this.qaLoaded = false;
     const p = document.createElement('div');
     p.className = 'vs-panel';
     p.innerHTML = `<div class="vs-head"><span>${t('extName')}</span><span class="vs-head-btns"><button class="vs-ibtn vs-settings" title="${t('btnSettings')}">${ICON.gear}</button><button class="vs-ibtn vs-close" title="${t('btnClose')}">${ICON.close}</button></span></div>
@@ -460,11 +462,12 @@ export class SummaryPanel {
 
   // 问答历史回放：SW 侧 qa:{vid} 持久化的问答对，首次激活 tab 时拉取
   private async loadQaHistory() {
-    this.qaLoaded = true;
     try {
       const payload = await this.getPayload(this.pickedTrack());
       const res = await browser.runtime.sendMessage({ type: 'GET_QA_HISTORY', ...payload }) as QaHistoryResponse | undefined;
-      if (this.destroyed || !res?.ok || !res.entries.length) return;
+      if (this.destroyed || !res?.ok) return;
+      this.qaLoaded = true; // 仅成功置位：失败时下次切 tab 可重试
+      if (!res.entries.length) return;
       const list = this.qaList();
       if (!list) return;
       this.qaView()?.querySelector('.vs-qa-empty')?.remove();
