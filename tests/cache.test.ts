@@ -63,4 +63,16 @@ describe('cache', () => {
     expect(st._data['sum:new']).toBeTruthy();
     expect(st._data['settings']).toEqual({ providerMode: 'byok' });
   });
+
+  it('qa: 键是用户数据不参与驱逐——即使它最旧', async () => {
+    const st = fakeStorage() as any;
+    st._data['qa:youtube:v1'] = { entries: [{ q: 'q', a: 'a', t: 1 }], _cachedAt: Date.now() - 1000 }; // 全场最旧
+    for (let i = 0; i < 205; i++) {
+      st._data[`sum:v${i}`] = { ...sum, _cachedAt: Date.now() - 205 + i };
+    }
+    await setCached('sum:new', sum, st);
+    await new Promise(r => setTimeout(r, 0));
+    expect(st._data['qa:youtube:v1']).toBeTruthy(); // 问答历史存活
+    expect(Object.keys(st._data).filter(k => k.startsWith('sum:'))).toHaveLength(200);
+  });
 });

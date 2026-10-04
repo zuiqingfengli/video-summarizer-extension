@@ -59,7 +59,8 @@ export const defaultFetchTranscript: Deps['fetchTranscript'] = async (req, setti
   }
   // cid 缺失（页面状态脏/提取失败）时用 view API 按 bvid+p 解析，避免拿错视频字幕
   const cid = req.cid ?? await resolveBilibiliCid(req.videoId, req.p ?? 1);
-  return fetchBilibiliTranscript(req.videoId, cid, fetch, req.p ?? 1);
+  const t = await fetchBilibiliTranscript(req.videoId, cid, fetch, req.p ?? 1);
+  return { ...t, resolvedCid: cid };
 };
 
 // handleSummarize / handleAsk 共用的依赖组装与错误映射
@@ -160,9 +161,11 @@ export async function handleAsk(req: AskRequest, deps?: Partial<Deps>): Promise<
     const provider = await d.resolveProvider(settings);
     const answer = await provider.complete(buildQaPrompt(context, req.question, settings.summaryLanguage));
     // QA 历史持久化（仅成功回答）：面板重开可回放——竞品拿来当卖点，成本一行
-    // 键用 transcriptKey（含 source 前缀），与 sum/mm 命名空间风格一致且跨平台防碰撞
+    // 键用 transcriptKey（含 source 前缀）；cid 用 transcript.resolvedCid 规范化——
+    // 页面侧 cid 提取抖动（有/无）会产生不同键形，写读必须锚定同一权威值
     // 必须 await：sendResponse 后 SW 可能被挂起，游离 promise 里的写入会丢
-    await appendQaHistory(d.storage, `qa:${transcriptKey(req.source, req.videoId, req.cid, req.p)}`, req.question.trim(), answer);
+    const canonicalCid = req.source === 'bilibili' ? (transcript.resolvedCid ?? req.cid) : req.cid;
+    await appendQaHistory(d.storage, `qa:${transcriptKey(req.source, req.videoId, canonicalCid, req.p)}`, req.question.trim(), answer);
     return { ok: true, answer };
   } catch (e: any) {
     return errorResult(e);
@@ -184,12 +187,27 @@ export type QaHistoryResponse =
   | { ok: true; entries: { q: string; a: string }[] }
   | { ok: false; code: string; message: string };
 
-// 面板问答 tab 首次激活时回放历史
+// 面板问答 tab 首次激活时回放历史。
+// cid 抖动会产生两种键形（BV1-c123 / BV1-p1）——候选键全覆盖 + cid 缺失时解析权威值再试
 export async function handleGetQaHistory(req: VideoRef, deps?: Partial<Deps>): Promise<QaHistoryResponse> {
   const d = buildDeps(deps);
   try {
-    const key = `qa:${transcriptKey(req.source, req.videoId, req.cid, req.p)}`;
-    const rec = (await d.storage.get(key))?.[key] as { entries?: unknown } | undefined;
+    const keys = [`qa:${transcriptKey(req.source, req.videoId, req.cid, req.p)}`];
+    if (req.source === 'bilibili') {
+      const alt = `qa:${transcriptKey(req.source, req.videoId, undefined, req.p)}`;
+      if (alt !== keys[0]) keys.push(alt); // cid 在/不在的两种键形都试
+    }
+    const recs = await d.storage.get(keys);
+    let rec = keys.map(k => recs[k] as { entries?: unknown } | undefined)
+      .find(r => Array.isArray(r?.entries));
+    // cid 缺失且候选全空：历史可能写在带 cid 的键下——按 view API 权威解析再试一次
+    if (!rec && req.source === 'bilibili' && !req.cid) {
+      try {
+        const cid = await resolveBilibiliCid(req.videoId, req.p ?? 1);
+        const k = `qa:${transcriptKey(req.source, req.videoId, cid, req.p)}`;
+        rec = (await d.storage.get(k))?.[k] as { entries?: unknown } | undefined;
+      } catch { /* 解析失败就当无历史 */ }
+    }
     const entries = Array.isArray(rec?.entries) ? rec.entries : [];
     return { ok: true, entries: entries.map((e: any) => ({ q: String(e?.q ?? ''), a: String(e?.a ?? '') })).filter((e: any) => e.q || e.a) };
   } catch (e: any) {

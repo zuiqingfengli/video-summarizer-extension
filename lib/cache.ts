@@ -9,7 +9,8 @@ export function cacheKey(p: { source: string; videoId: string; provider: string;
 // （MV3 默认 10MB，超量按 _cachedAt 淘汰最旧条目）
 const TTL_MS = 30 * 24 * 3600_000;
 const MAX_ENTRIES = 200;
-const isCacheKey = (k: string) => k.startsWith('sum:') || k.startsWith('mm:') || k.startsWith('qa:');
+// 驱逐只针对可再生成的缓存；qa: 是用户问答历史数据，不能当缓存淘汰
+const isCacheKey = (k: string) => k.startsWith('sum:') || k.startsWith('mm:');
 const isStale = (cachedAt: unknown) =>
   typeof cachedAt === 'number' && Date.now() - cachedAt > TTL_MS;
 

@@ -263,6 +263,35 @@ describe('问答历史持久化', () => {
     if (h.ok) expect(h.entries).toHaveLength(0);
   });
 
+  it('cid 抖动读兼容：历史写在 -c{cid} 键下，读取时 cid 缺失也能找到（view API 解析兜底）', async () => {
+    const storage = fakeStorage();
+    // 模拟写入时 cid 提取成功 → 键形 qa:bilibili:BV1-c123
+    await storage.set({ 'qa:bilibili:BV1-c123': { entries: [{ q: '历史问题', a: '历史回答', t: 1 }], _cachedAt: Date.now() } });
+    // 读取时页面侧 cid 提取失败 → req 无 cid
+    vi.stubGlobal('fetch', vi.fn(async (url: any) => {
+      if (String(url).includes('/web-interface/view')) {
+        return { ok: true, json: async () => ({ code: 0, data: { pages: [{ cid: 123 }] } }) } as any;
+      }
+      throw new Error('unexpected url ' + url);
+    }));
+    try {
+      const h = await handleGetQaHistory({ source: 'bilibili', videoId: 'BV1', p: 1 }, askDeps(storage));
+      expect(h.ok).toBe(true);
+      if (h.ok) expect(h.entries[0]?.q).toBe('历史问题');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('cid 抖动读兼容：历史写在 -p{n} 键下，读取时带 cid 也能找到（备选键）', async () => {
+    const storage = fakeStorage();
+    // 模拟写入时 cid 提取失败 → 键形 qa:bilibili:BV1-p1
+    await storage.set({ 'qa:bilibili:BV1-p1': { entries: [{ q: '旧问题', a: '旧回答', t: 1 }], _cachedAt: Date.now() } });
+    const h = await handleGetQaHistory({ source: 'bilibili', videoId: 'BV1', cid: 123, p: 1 }, askDeps(storage));
+    expect(h.ok).toBe(true);
+    if (h.ok) expect(h.entries[0]?.q).toBe('旧问题');
+  });
+
   it('失败回答不写历史', async () => {
     const storage = fakeStorage();
     const d = askDeps(storage, { resolveProvider: async () => { throw new Error('down'); } });
