@@ -7,6 +7,8 @@ export interface TranscriptResult {
 }
 export interface Chapter { ts: number; title: string; summary: string }
 export interface Summary { tldr: string; keyPoints: string[]; chapters: Chapter[]; rawText?: string }
+// 思维导图节点：跨边界数据契约（SW→面板）。深度≤3、总节点≤30 由 parseMindmapJson 保证
+export interface MindmapNode { title: string; children?: MindmapNode[] }
 export interface Prompt { system: string; user: string }
 export interface LLMProvider {
   id: string;

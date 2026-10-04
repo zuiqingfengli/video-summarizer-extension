@@ -1,5 +1,5 @@
 import { browser } from 'wxt/browser';
-import type { Settings, Summary, TranscriptResult, VideoRef } from './types';
+import type { MindmapNode, Settings, Summary, TranscriptResult, VideoRef } from './types';
 import { VideoSummaryError } from './types';
 import { getSettings } from './settings';
 import { cacheKey, getCached, setCached } from './cache';
@@ -9,6 +9,7 @@ import { fetchBilibiliTranscript } from './extractors/bilibili';
 import { summarizeTranscript } from './summarize';
 import { formatSegments } from './summarize/transcript';
 import { buildQaPrompt } from './summarize/qa-prompt';
+import { generateMindmap } from './summarize/mindmap';
 import { getTranscript, putTranscript, transcriptKey, videoStoreId } from './transcript-store';
 
 export interface SummarizeRequest extends VideoRef {
@@ -116,6 +117,49 @@ export async function handleAsk(req: AskRequest, deps?: Partial<Deps>): Promise<
     const provider = await d.resolveProvider(settings);
     const answer = await provider.complete(buildQaPrompt(context, req.question, settings.summaryLanguage));
     return { ok: true, answer };
+  } catch (e: any) {
+    return errorResult(e);
+  }
+}
+
+export interface MindmapRequest extends VideoRef {
+  tracks?: CaptionTrack[];
+}
+export type MindmapResponse =
+  | { ok: true; mindmap: MindmapNode; fromCache?: boolean }
+  | { ok: false; code: string; message: string };
+
+export async function handleMindmap(req: MindmapRequest, deps?: Partial<Deps>): Promise<MindmapResponse> {
+  const d = buildDeps(deps);
+  try {
+    const settings = await d.getSettings();
+    const lang = settings.summaryLanguage;
+    // 导图缓存：前缀 'mm' 与总结缓存（'sum'）隔离，身份推导方式相同
+    const hint = providerKeyHint(settings);
+    const vid = videoStoreId(req.source, req.videoId, req.cid);
+    const key = cacheKey({
+      source: req.source, videoId: vid,
+      provider: hint.provider, model: hint.model, lang,
+    }, 'mm');
+    const hit = await getCached<MindmapNode>(key, d.storage);
+    if (hit) return { ok: true, mindmap: hit, fromCache: true };
+    // transcript 与 handleAsk 同策略：store hit 直接用，miss 回源并写回 store
+    const tkey = transcriptKey(req.source, req.videoId, req.cid);
+    let transcript = getTranscript(tkey);
+    if (!transcript) {
+      transcript = await d.fetchTranscript(req, settings);
+      if (transcript.segments.length) putTranscript(tkey, transcript);
+    }
+    if (!transcript.segments.length) throw new VideoSummaryError('NO_CAPTIONS', '字幕内容为空');
+    let context = formatSegments(transcript.segments);
+    if (context.length > QA_CONTEXT_MAX) {
+      context = context.slice(0, QA_CONTEXT_MAX) + TRUNCATED_MARK[lang];
+    }
+    const provider = await d.resolveProvider(settings);
+    const mindmap = await generateMindmap(provider, context, lang);
+    // setCached 失败不应把成功结果变成报错
+    await setCached(key, mindmap, d.storage).catch(() => {});
+    return { ok: true, mindmap };
   } catch (e: any) {
     return errorResult(e);
   }

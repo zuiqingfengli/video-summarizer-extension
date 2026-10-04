@@ -1,7 +1,7 @@
 import type { Chapter, Summary, TranscriptSegment } from '../types';
 
 // JSON.parse 失败时兜底：截取首个 '{' 到末个 '}' 再试一次，仍失败则抛原始错误
-function parseJsonLenient(text: string): any {
+export function parseJsonLenient(text: string): any {
   try {
     return JSON.parse(text);
   } catch (e) {
