@@ -6,6 +6,8 @@ import { extractJsonObject, getCaptionTracks, pickTrack, parseJson3, json3Url, g
 import { SummaryPanel } from '../lib/panel/panel';
 import type { TranscriptSegment } from '../lib/types';
 
+declare const __BUILD_TS__: string;
+
 export default defineContentScript({
   matches: ['*://*.youtube.com/watch*', '*://*.bilibili.com/video/*'],
   main() {
@@ -44,7 +46,7 @@ export default defineContentScript({
         // 文字稿"面板 API） ③ ANDROID 客户端 player（不受 PO Token 限制，其
         // captionTracks 可裸抓）。任一成功即止，失败细节汇总进 capFetchError。
         let segments: TranscriptSegment[] = [];
-        let capFetchError = '';
+        let capFetchError = `b${__BUILD_TS__}`;
         let track = pickTrack(tracks, lang);
         const tryJson3 = async (baseUrl: string | undefined, tag: string) => {
           if (!baseUrl) return;
