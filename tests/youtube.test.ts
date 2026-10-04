@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import {
   parseJson3, extractJsonObject, getCaptionTracks, pickTrack,
   fetchYouTubeTranscript, json3Url, getTranscriptParams, parseGetTranscript,
+  parseTimedXml,
   type CaptionTrack,
 } from '../lib/extractors/youtube';
 import { VideoSummaryError, type ErrorCode } from '../lib/types';
@@ -36,6 +37,30 @@ describe('parseJson3', () => {
     expect(parseJson3({ events: 'nope' })).toEqual([]);
     expect(parseJson3({ events: [{ tStartMs: 0, segs: 'nope' }] })).toEqual([]);
     expect(parseJson3(null)).toEqual([]);
+  });
+});
+
+describe('parseTimedXml', () => {
+  const srv3 = `<?xml version="1.0" encoding="utf-8"?><timedtext format="3"><body><p t="1000" d="2000">ignored-p</p><text start="1.0" dur="2.0">hello &amp; welcome</text><text start="4.5" dur="0.8">say &lt;hi&gt; now</text></body></timedtext>`;
+  const transcriptXml = `<transcript><text start="0.5" dur="1.25">first line</text><text start="2" dur="1">second&#39;s line</text><text dur="1">no-start-skipped</text><text start="9" dur="1">   </text></transcript>`;
+  it('parses srv3 text elements with entity decoding', () => {
+    const segs = parseTimedXml(srv3);
+    expect(segs).toHaveLength(2);
+    expect(segs[0]).toEqual({ start: 1, duration: 2, text: 'hello & welcome' });
+    expect(segs[1].text).toBe('say <hi> now');
+  });
+  it('parses classic transcript xml, skips no-start and blank', () => {
+    const segs = parseTimedXml(transcriptXml);
+    expect(segs).toHaveLength(2);
+    expect(segs[0]).toEqual({ start: 0.5, duration: 1.25, text: 'first line' });
+    expect(segs[1].text).toBe("second's line");
+  });
+  it('decodes numeric entities', () => {
+    expect(parseTimedXml('<transcript><text start="0" dur="1">a&#65;&#x42;</text></transcript>')[0].text).toBe('aAB');
+  });
+  it('empty / non-xml input → []', () => {
+    expect(parseTimedXml('')).toEqual([]);
+    expect(parseTimedXml('{"events":[]}')).toEqual([]);
   });
 });
 

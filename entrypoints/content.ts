@@ -2,7 +2,7 @@ import { defineContentScript } from 'wxt/sandbox';
 import { browser } from 'wxt/browser';
 import { probePage } from '../lib/page-probe';
 import { extractBvid } from '../lib/extractors/bilibili';
-import { extractJsonObject, getCaptionTracks, pickTrack, parseJson3, json3Url, getTranscriptParams, parseGetTranscript } from '../lib/extractors/youtube';
+import { extractJsonObject, getCaptionTracks, pickTrack, parseJson3, json3Url, getTranscriptParams, parseGetTranscript, parseTimedXml } from '../lib/extractors/youtube';
 import { SummaryPanel } from '../lib/panel/panel';
 import type { TranscriptSegment } from '../lib/types';
 
@@ -15,6 +15,17 @@ export default defineContentScript({
     let panel: SummaryPanel | null = null;
 
     const isYoutube = location.hostname.includes('youtube.com');
+
+    // MAIN world 钩子截获的播放器字幕响应（youtube-mainworld.ts postMessage 过来）——
+    // 播放器请求自带 PO Token，直接用它的响应体，不发二次请求避免 429
+    const capturedCaps: { url: string; body: string }[] = [];
+    window.addEventListener('message', (e) => {
+      const d = e.data;
+      if (d?.__vsCap && typeof d.url === 'string' && typeof d.body === 'string') {
+        capturedCaps.push({ url: d.url, body: d.body });
+        if (capturedCaps.length > 4) capturedCaps.shift();
+      }
+    });
 
     // 字幕轨语言偏好与总结语言一致；读设置失败静默退化为默认轨
     const summaryLang = async (): Promise<string | undefined> => {
@@ -97,30 +108,41 @@ export default defineContentScript({
             capFetchError += ` | gt:no-params/key:${cfgSrc}`;
           }
         }
-        // 借播放器自己的字幕请求：开 CC 后播放器拉取的 timedtext URL 自带 pot
-        // 参数（PO Token），资源计时 API 能读到完整 URL——换个 fmt=json3 重抓即可
+        // 借播放器自己的字幕请求：优先直接解析 MAIN world 钩子截获的响应体
+        // （零额外请求）；截不到再退回资源计时里的 pot URL 重抓（可能 429）
         if (!segments.length) {
+          const vcap = () => capturedCaps.filter(c => c.url.includes(`v=${videoId}`)).pop();
           const timedtextUrls = () =>
             (performance.getEntriesByType('resource') as PerformanceResourceTiming[])
               .map(e => e.name)
               .filter(u => u.includes('timedtext') && u.includes(`v=${videoId}`));
-          let potUrl = timedtextUrls().filter(u => u.includes('pot=')).pop()
-            ?? timedtextUrls().pop();
-          if (!potUrl) {
+          let cap = vcap();
+          let potUrl: string | undefined;
+          if (!cap) {
             const btn = document.querySelector<HTMLButtonElement>('.ytp-subtitles-button');
             if (btn) {
               const wasOff = btn.getAttribute('aria-pressed') !== 'true';
               if (wasOff) btn.click();
               const deadline = Date.now() + 4000;
-              while (!potUrl && Date.now() < deadline) {
+              while (!cap && Date.now() < deadline) {
                 await new Promise(r => setTimeout(r, 300));
-                potUrl = timedtextUrls().pop();
+                cap = vcap();
+                potUrl ||= timedtextUrls().pop();
               }
               if (wasOff && btn.isConnected) btn.click();
             }
           }
-          if (potUrl) await tryJson3(potUrl, 'pot');
-          else capFetchError += ' | pot:no-url';
+          if (cap) {
+            const b = cap.body.trimStart();
+            try {
+              segments = b.startsWith('<') ? parseTimedXml(b) : parseJson3(JSON.parse(b));
+            } catch {}
+            if (!segments.length) capFetchError += ' | pot:captured-unparsed';
+          } else {
+            potUrl ||= timedtextUrls().filter(u => u.includes('pot=')).pop() ?? timedtextUrls().pop();
+            if (potUrl) await tryJson3(potUrl, 'pot');
+            else capFetchError += ' | pot:no-url';
+          }
         }
         // 客户端轮换：YouTube 对各客户端分批要求 PO Token，某客户端被墙就换下一个
         // （yt-dlp 同款策略）。X-YouTube-Client-Name 用数字 client id

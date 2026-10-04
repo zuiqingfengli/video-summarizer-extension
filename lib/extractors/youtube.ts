@@ -13,6 +13,31 @@ export function parseJson3(j: any): TranscriptSegment[] {
   return out;
 }
 
+function decodeXmlEntities(s: string): string {
+  return s.replace(/&(#x?[0-9a-fA-F]+|[a-zA-Z]+);/g, (m, e) => {
+    if (e === 'amp') return '&'; if (e === 'lt') return '<'; if (e === 'gt') return '>';
+    if (e === 'quot') return '"'; if (e === 'apos') return "'"; if (e === 'nbsp') return ' ';
+    if (e.startsWith('#x') || e.startsWith('#X')) return String.fromCodePoint(parseInt(e.slice(2), 16));
+    if (e.startsWith('#')) return String.fromCodePoint(parseInt(e.slice(1), 10));
+    return m;
+  });
+}
+
+// 播放器自身请求的字幕是 srv3/XML 格式（<text start dur>），不是 json3——
+// 截获其响应体时需要对应的解析器
+export function parseTimedXml(xml: string): TranscriptSegment[] {
+  const out: TranscriptSegment[] = [];
+  for (const m of xml.matchAll(/<text\b([^>]*)>([\s\S]*?)<\/text>/g)) {
+    const attrs = m[1];
+    const start = Number(attrs.match(/\bstart="([\d.]+)"/)?.[1]);
+    if (!Number.isFinite(start)) continue;
+    const dur = Number(attrs.match(/\bdur="([\d.]+)"/)?.[1] ?? 0);
+    const text = decodeXmlEntities(m[2].replace(/<[^>]+>/g, '')).replace(/\s+/g, ' ').trim();
+    if (text) out.push({ start, duration: Number.isFinite(dur) ? dur : 0, text });
+  }
+  return out;
+}
+
 export function extractJsonObject(text: string, marker: string): any | null {
   let idx = -1;
   // marker 可能在页面中出现多次（先引用后赋值），首个命中解析失败时继续找下一个
