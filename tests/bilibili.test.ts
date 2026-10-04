@@ -1,6 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import {
   extractBvid, parseBilibiliSubtitle, normalizeSubUrl, fetchBilibiliTranscript,
+  resolveBilibiliCid,
 } from '../lib/extractors/bilibili';
 import { VideoSummaryError, type ErrorCode } from '../lib/types';
 
@@ -160,5 +161,46 @@ describe('fetchBilibiliTranscript', () => {
       .mockResolvedValueOnce({ ok: true, json: async () => player })
       .mockResolvedValueOnce({ ok: true, json: async () => ({ body: [] }) });
     await expectErr(fetchBilibiliTranscript('BV1', 1, fetcher as any), 'NO_CAPTIONS');
+  });
+});
+
+describe('resolveBilibiliCid', () => {
+  const viewResp = (pages: any[]) => ({
+    ok: true,
+    json: async () => ({ code: 0, data: { pages } }),
+  });
+
+  it('resolves cid of requested page index', async () => {
+    const fetcher = vi.fn(async (url: string) => {
+      expect(url).toBe('https://api.bilibili.com/x/web-interface/view?bvid=BV9');
+      return viewResp([{ cid: 11 }, { cid: 22 }, { cid: 33 }]);
+    });
+    await expect(resolveBilibiliCid('BV9', 1, fetcher as any)).resolves.toBe(11);
+    await expect(resolveBilibiliCid('BV9', 3, fetcher as any)).resolves.toBe(33);
+  });
+
+  it('falls back to first page when p out of range', async () => {
+    const fetcher = vi.fn(async () => viewResp([{ cid: 11 }, { cid: 22 }]));
+    await expect(resolveBilibiliCid('BV9', 99, fetcher as any)).resolves.toBe(11);
+  });
+
+  it('non-ok http → FETCH_FAILED', async () => {
+    const fetcher = vi.fn(async () => ({ ok: false, status: 412 }));
+    await expectErr(resolveBilibiliCid('BV9', 1, fetcher as any), 'FETCH_FAILED', '412');
+  });
+
+  it('non-zero api code → FETCH_FAILED', async () => {
+    const fetcher = vi.fn(async () => ({ ok: true, json: async () => ({ code: -404 }) }));
+    await expectErr(resolveBilibiliCid('BV9', 1, fetcher as any), 'FETCH_FAILED', 'code=-404');
+  });
+
+  it('json parse failure → FETCH_FAILED', async () => {
+    const fetcher = vi.fn(async () => ({ ok: true, json: async () => { throw new Error('bad'); } }));
+    await expectErr(resolveBilibiliCid('BV9', 1, fetcher as any), 'FETCH_FAILED');
+  });
+
+  it('empty pages → FETCH_FAILED', async () => {
+    const fetcher = vi.fn(async () => viewResp([]));
+    await expectErr(resolveBilibiliCid('BV9', 1, fetcher as any), 'FETCH_FAILED');
   });
 });

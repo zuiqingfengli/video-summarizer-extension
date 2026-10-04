@@ -1,5 +1,5 @@
-import { describe, it, expect, vi } from 'vitest';
-import { handleSummarize } from '../lib/summarize-service';
+import { describe, it, expect, vi, afterEach } from 'vitest';
+import { handleSummarize, defaultFetchTranscript } from '../lib/summarize-service';
 import { fakeStorage } from './fakes';
 import type { LLMProvider, TranscriptResult } from '../lib/types';
 
@@ -72,5 +72,37 @@ describe('handleSummarize', () => {
     const r = await handleSummarize({ source: 'bilibili', videoId: 'BV1', cid: 100 }, d);
     expect(r).toMatchObject({ ok: true, fromCache: true });
     expect(d.fetchTranscript).toHaveBeenCalledTimes(2);
+  });
+  it('bilibili without cid separates cache by page index p', async () => {
+    const d = deps();
+    await handleSummarize({ source: 'bilibili', videoId: 'BV1', p: 1 }, d);
+    await handleSummarize({ source: 'bilibili', videoId: 'BV1', p: 2 }, d);
+    expect(d.fetchTranscript).toHaveBeenCalledTimes(2); // cid 缺失也不串 P
+    const r = await handleSummarize({ source: 'bilibili', videoId: 'BV1', p: 1 }, d);
+    expect(r).toMatchObject({ ok: true, fromCache: true });
+    expect(d.fetchTranscript).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('defaultFetchTranscript bilibili cid fallback', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('resolves cid via view api when req.cid missing', async () => {
+    const urls: string[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+      urls.push(url);
+      if (url.includes('/web-interface/view')) {
+        return { ok: true, json: async () => ({ code: 0, data: { pages: [{ cid: 11 }, { cid: 22 }] } }) } as any;
+      }
+      if (url.includes('/x/player/v2')) {
+        expect(url).toContain('cid=22');
+        return { ok: true, json: async () => ({ code: 0, data: { title: 'T', subtitle: { subtitles: [{ lan: 'zh', subtitle_url: '//a/s.json' }] } } }) } as any;
+      }
+      return { ok: true, json: async () => ({ body: [{ from: 0, to: 1, content: 'hi' }] }) } as any;
+    }));
+    const settings = { providerMode: 'auto', endpoint: '', apiKey: '', model: '', summaryLanguage: 'zh', panelDefaultOpen: false } as any;
+    const t = await defaultFetchTranscript({ source: 'bilibili', videoId: 'BV9', p: 2 }, settings);
+    expect(t.segments).toHaveLength(1);
+    expect(urls[0]).toContain('/web-interface/view?bvid=BV9');
   });
 });

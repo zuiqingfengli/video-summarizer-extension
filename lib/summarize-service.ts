@@ -5,7 +5,7 @@ import { getSettings } from './settings';
 import { cacheKey, getCached, setCached } from './cache';
 import { resolveProvider, providerKeyHint } from './llm/router';
 import { fetchYouTubeTranscript, type CaptionTrack } from './extractors/youtube';
-import { fetchBilibiliTranscript } from './extractors/bilibili';
+import { fetchBilibiliTranscript, resolveBilibiliCid } from './extractors/bilibili';
 import { summarizeTranscript } from './summarize';
 import { formatSegments } from './summarize/transcript';
 import { buildQaPrompt } from './summarize/qa-prompt';
@@ -34,8 +34,9 @@ export const defaultFetchTranscript: Deps['fetchTranscript'] = async (req, setti
   if (req.source === 'youtube') {
     return fetchYouTubeTranscript(req.videoId, req.title ?? '', req.tracks ?? [], settings.summaryLanguage);
   }
-  if (!req.cid) throw new VideoSummaryError('FETCH_FAILED', '缺少 B站 cid');
-  return fetchBilibiliTranscript(req.videoId, req.cid);
+  // cid 缺失（页面状态脏/提取失败）时用 view API 按 bvid+p 解析，避免拿错视频字幕
+  const cid = req.cid ?? await resolveBilibiliCid(req.videoId, req.p ?? 1);
+  return fetchBilibiliTranscript(req.videoId, cid);
 };
 
 // handleSummarize / handleAsk 共用的依赖组装与错误映射
@@ -60,7 +61,7 @@ export async function handleSummarize(req: SummarizeRequest, deps?: Partial<Deps
     // 缓存键身份从 settings 推导，不探测 provider——缓存命中不应依赖 provider 存活
     const hint = providerKeyHint(settings);
     // B站多 P 视频共享 bvid，cid 必须并入缓存键，否则分 P 互相串缓存
-    const vid = videoStoreId(req.source, req.videoId, req.cid);
+    const vid = videoStoreId(req.source, req.videoId, req.cid, req.p);
     const key = cacheKey({
       source: req.source, videoId: vid,
       provider: hint.provider, model: hint.model, lang: settings.summaryLanguage,
@@ -73,7 +74,7 @@ export async function handleSummarize(req: SummarizeRequest, deps?: Partial<Deps
     const transcript = await d.fetchTranscript(req, settings);
     const summary = await summarizeTranscript(provider, transcript, settings.summaryLanguage);
     // transcript 存入 SW 内存供问答/导出/导图复用（缓存命中路径不 fetch，也就无 transcript 可写）
-    putTranscript(transcriptKey(req.source, req.videoId, req.cid), transcript);
+    putTranscript(transcriptKey(req.source, req.videoId, req.cid, req.p), transcript);
     // 降级结果（rawText）可能是瞬时故障导致，不缓存——下次打开应重试
     // setCached 失败（配额满/序列化错误）不应把成功结果变成报错
     if (!summary.rawText) await setCached(key, summary, d.storage).catch(() => {});
@@ -103,7 +104,7 @@ export async function handleAsk(req: AskRequest, deps?: Partial<Deps>): Promise<
   try {
     const settings = await d.getSettings();
     // store miss 时用请求携带的 payload（source/videoId/cid/tracks）回源——SW 重启后自动恢复
-    const key = transcriptKey(req.source, req.videoId, req.cid);
+    const key = transcriptKey(req.source, req.videoId, req.cid, req.p);
     let transcript = getTranscript(key);
     if (!transcript) {
       transcript = await d.fetchTranscript(req, settings);
@@ -137,7 +138,7 @@ export async function handleMindmap(req: MindmapRequest, deps?: Partial<Deps>): 
     const lang = settings.summaryLanguage;
     // 导图缓存：前缀 'mm' 与总结缓存（'sum'）隔离，身份推导方式相同
     const hint = providerKeyHint(settings);
-    const vid = videoStoreId(req.source, req.videoId, req.cid);
+    const vid = videoStoreId(req.source, req.videoId, req.cid, req.p);
     const key = cacheKey({
       source: req.source, videoId: vid,
       provider: hint.provider, model: hint.model, lang,
@@ -145,7 +146,7 @@ export async function handleMindmap(req: MindmapRequest, deps?: Partial<Deps>): 
     const hit = await getCached<MindmapNode>(key, d.storage);
     if (hit) return { ok: true, mindmap: hit, fromCache: true };
     // transcript 与 handleAsk 同策略：store hit 直接用，miss 回源并写回 store
-    const tkey = transcriptKey(req.source, req.videoId, req.cid);
+    const tkey = transcriptKey(req.source, req.videoId, req.cid, req.p);
     let transcript = getTranscript(tkey);
     if (!transcript) {
       transcript = await d.fetchTranscript(req, settings);
@@ -183,10 +184,10 @@ export async function handleExport(req: ExportRequest, deps?: Partial<Deps>): Pr
   try {
     const settings = await d.getSettings();
     // B站分 P 文件名并入 cid，与缓存键 vid 推导一致
-    const vid = videoStoreId(req.source, req.videoId, req.cid);
+    const vid = videoStoreId(req.source, req.videoId, req.cid, req.p);
     if (req.kind === 'srt') {
       // transcript：store hit 直接用，miss 回源并写回 store（导出不调 LLM）
-      const tkey = transcriptKey(req.source, req.videoId, req.cid);
+      const tkey = transcriptKey(req.source, req.videoId, req.cid, req.p);
       let transcript = getTranscript(tkey);
       if (!transcript) {
         transcript = await d.fetchTranscript(req, settings);
@@ -207,7 +208,7 @@ export async function handleExport(req: ExportRequest, deps?: Partial<Deps>): Pr
     const url = req.source === 'youtube'
       ? `https://www.youtube.com/watch?v=${req.videoId}`
       : `https://www.bilibili.com/video/${req.videoId}`;
-    const title = req.title || getTranscript(transcriptKey(req.source, req.videoId, req.cid))?.title || req.videoId;
+    const title = req.title || getTranscript(transcriptKey(req.source, req.videoId, req.cid, req.p))?.title || req.videoId;
     return { ok: true, filename: exportFilename(vid, 'md'), content: buildMarkdown(summary, { title, url }) };
   } catch (e: any) {
     return errorResult(e);

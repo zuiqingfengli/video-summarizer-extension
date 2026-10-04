@@ -20,10 +20,11 @@ export default defineContentScript({
           // getPlayerResponse 始终反映当前播放器实例（SPA 换视频后全局变量可能仍是旧视频的）
           'document.querySelector("#movie_player")?.getPlayerResponse?.() ?? window.ytInitialPlayerResponse'
         );
-        if (!pr) {
-          // CSP 拦截 inline script 时的兜底：抓当前页 HTML 解析内嵌 playerResponse
+        // 双重保险：以 URL videoId 为准校验，旧播放器数据/错误响应一律丢弃重取
+        if (pr?.videoDetails?.videoId !== videoId) {
           const html = await fetch(location.href).then(r => r.text()).catch(() => '');
-          pr = extractJsonObject(html, 'ytInitialPlayerResponse');
+          const fresh = extractJsonObject(html, 'ytInitialPlayerResponse');
+          pr = fresh?.videoDetails?.videoId === videoId ? fresh : null;
         }
         const tracks = getCaptionTracks(pr);
         const title = pr?.videoDetails?.title ?? document.title;
@@ -31,16 +32,19 @@ export default defineContentScript({
       }
       // bilibili：__INITIAL_STATE__.videoData.pages[p-1].cid 是多 P 视频的正确 cid
       const videoId = extractBvid(location.href) ?? '';
-      let init = await probePage<any>('window.__INITIAL_STATE__');
-      if (!init) {
-        // 同上：probe 被 CSP 拦截时从页面 HTML 提取 __INITIAL_STATE__
-        const html = await fetch(location.href).then(r => r.text()).catch(() => '');
-        init = extractJsonObject(html, 'window.__INITIAL_STATE__');
-      }
       const p = Number(new URLSearchParams(location.search).get('p') ?? '1');
+      let init = await probePage<any>('window.__INITIAL_STATE__');
+      // SPA 换视频后 __INITIAL_STATE__ 可能残留旧视频数据（B站路由不更新它）——
+      // bvid 与 URL 对不上即脏数据，从服务端渲染的当前页 HTML 重新提取；
+      // 仍不匹配则置空，cid 交给 SW 用 view API 兜底解析（避免拿错视频字幕）
+      if (init?.videoData?.bvid !== videoId) {
+        const html = await fetch(location.href).then(r => r.text()).catch(() => '');
+        const fresh = extractJsonObject(html, 'window.__INITIAL_STATE__');
+        init = fresh?.videoData?.bvid === videoId ? fresh : null;
+      }
       const pages: any[] = init?.videoData?.pages ?? [];
       const cid = pages[p - 1]?.cid ?? init?.videoData?.cid;
-      return { source: 'bilibili', videoId, cid, title: init?.videoData?.title ?? document.title };
+      return { source: 'bilibili', videoId, cid, p, title: init?.videoData?.title ?? document.title };
     };
 
     const check = () => {

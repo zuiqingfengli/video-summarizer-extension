@@ -20,6 +20,29 @@ export function normalizeSubUrl(u: string): string {
   return u.startsWith('//') ? `https:${u}` : u;
 }
 
+// 页面侧拿不到 cid 时（__INITIAL_STATE__ 提取失败/脏数据）按 bvid 从 view API 解析。
+// p 为分 P 序号（1 起），缺省取第一 P。
+export async function resolveBilibiliCid(
+  bvid: string, p = 1, fetcher: typeof fetch = fetch,
+): Promise<number> {
+  const res = await fetcher(
+    `https://api.bilibili.com/x/web-interface/view?bvid=${bvid}`,
+    { credentials: 'include' },
+  );
+  if (!res.ok) throw new VideoSummaryError('FETCH_FAILED', `view ${res.status}`);
+  let j: any;
+  try {
+    j = await res.json();
+  } catch {
+    throw new VideoSummaryError('FETCH_FAILED', 'view 响应解析失败');
+  }
+  if (j?.code !== 0) throw new VideoSummaryError('FETCH_FAILED', `view code=${j?.code}`);
+  const pages: any[] = Array.isArray(j?.data?.pages) ? j.data.pages : [];
+  const cid = pages[p - 1]?.cid ?? pages[0]?.cid;
+  if (!cid) throw new VideoSummaryError('FETCH_FAILED', '无法解析分 P cid');
+  return Number(cid);
+}
+
 export async function fetchBilibiliTranscript(
   bvid: string, cid: number, fetcher: typeof fetch = fetch,
 ): Promise<TranscriptResult> {

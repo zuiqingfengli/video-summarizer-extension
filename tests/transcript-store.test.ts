@@ -14,11 +14,14 @@ beforeEach(() => _clearTranscriptStore());
 describe('transcriptKey / videoStoreId', () => {
   it('prefixes source and appends cid only for bilibili', () => {
     expect(transcriptKey('youtube', 'v1')).toBe('youtube:v1');
-    expect(transcriptKey('bilibili', 'BV1')).toBe('bilibili:BV1');
+    // B站 cid 缺失时退化 -p{n}：多 P 视频在脏状态下也不互串缓存
+    expect(transcriptKey('bilibili', 'BV1')).toBe('bilibili:BV1-p1');
+    expect(transcriptKey('bilibili', 'BV1', undefined, 3)).toBe('bilibili:BV1-p3');
     expect(transcriptKey('bilibili', 'BV1', 100)).toBe('bilibili:BV1-c100');
-    // 与总结缓存键的 vid 推导一致：非 bilibili 来源忽略 cid
-    expect(transcriptKey('youtube', 'v1', 100)).toBe('youtube:v1');
+    // 与总结缓存键的 vid 推导一致：非 bilibili 来源忽略 cid/p
+    expect(transcriptKey('youtube', 'v1', 100, 2)).toBe('youtube:v1');
     expect(videoStoreId('bilibili', 'BV1', 200)).toBe('BV1-c200');
+    expect(videoStoreId('bilibili', 'BV1', 200, 5)).toBe('BV1-c200');
   });
 });
 

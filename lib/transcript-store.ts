@@ -5,13 +5,15 @@ import type { TranscriptResult } from './types';
 const MAX = 8;
 const store = new Map<string, TranscriptResult>();
 
-// B站多 P 视频共享 bvid，cid 必须并入标识——与总结缓存键的 vid 推导保持一致
-export function videoStoreId(source: string, videoId: string, cid?: number): string {
-  return source === 'bilibili' && cid ? `${videoId}-c${cid}` : videoId;
+// B站多 P 视频共享 bvid，cid 必须并入标识——与总结缓存键的 vid 推导保持一致。
+// cid 缺失（页面状态提取失败）时退化为 -p{n} 分 P 序号，避免多 P 视频互相串缓存。
+export function videoStoreId(source: string, videoId: string, cid?: number, p?: number): string {
+  if (source !== 'bilibili') return videoId;
+  return cid ? `${videoId}-c${cid}` : `${videoId}-p${p ?? 1}`;
 }
 
-export function transcriptKey(source: string, videoId: string, cid?: number): string {
-  return `${source}:${videoStoreId(source, videoId, cid)}`;
+export function transcriptKey(source: string, videoId: string, cid?: number, p?: number): string {
+  return `${source}:${videoStoreId(source, videoId, cid, p)}`;
 }
 
 export function putTranscript(k: string, t: TranscriptResult): void {

@@ -1,6 +1,6 @@
 export interface TranscriptSegment { start: number; duration: number; text: string }
 export type VideoSource = 'youtube' | 'bilibili';
-export interface VideoRef { source: VideoSource; videoId: string; cid?: number; title?: string }
+export interface VideoRef { source: VideoSource; videoId: string; cid?: number; p?: number; title?: string }
 export interface TranscriptResult {
   videoId: string; title: string; trackKind: 'uploaded' | 'auto'; language?: string;
   segments: TranscriptSegment[];
