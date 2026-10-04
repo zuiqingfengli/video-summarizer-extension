@@ -2,15 +2,18 @@
 
 一键为 YouTube / Bilibili 视频生成结构化总结的浏览器扩展：TL;DR + 要点 + 可点击跳转的时间戳章节。
 
-## 功能（P1）
+## 功能
 
 - 侧边面板（Shadow DOM 注入，不受页面样式影响）
-- 字幕提取：YouTube 上传/自动字幕（json3）、B站 CC 字幕（复用登录态）
+- 字幕提取：YouTube 上传/自动字幕（json3）、B站 CC + **AI 字幕**（WBI 签名兜底，复用登录态）
 - 总结模型：
   - **BYOK**：任意 OpenAI 兼容端点（DeepSeek、OpenAI、Gemini、Moonshot、通义、本地 Ollama 等），Key 仅存本机 `storage.local`
   - **Gemini Nano**：Chrome 128+ 内置端侧模型，免配置兜底
 - 长视频自动分段总结再合并（map-reduce）
 - 章节时间戳点击跳转播放位置
+- **思维导图**：一键生成可折叠嵌套树
+- **视频问答**：面板内提问，基于字幕上下文回答
+- **导出**：Markdown 总结 + SRT 字幕文件
 - 同视频缓存，可手动重新生成
 - 中/英文总结输出
 
@@ -38,7 +41,7 @@ npx wxt build      # 构建 chrome-mv3
 
 ## 路线图
 
-- P2：思维导图、视频问答、Markdown/字幕导出
+- ~~P2：思维导图、视频问答、Markdown/字幕导出~~ ✅ 已完成
 - P3：轻后端 ASR 兜底 → 抖音/小红书/播客/本地文件
 - P4：多模态画面理解（无字幕视频兜底）
 
