@@ -97,6 +97,31 @@ export default defineContentScript({
             capFetchError += ` | gt:no-params/key:${cfgSrc}`;
           }
         }
+        // 借播放器自己的字幕请求：开 CC 后播放器拉取的 timedtext URL 自带 pot
+        // 参数（PO Token），资源计时 API 能读到完整 URL——换个 fmt=json3 重抓即可
+        if (!segments.length) {
+          const timedtextUrls = () =>
+            (performance.getEntriesByType('resource') as PerformanceResourceTiming[])
+              .map(e => e.name)
+              .filter(u => u.includes('timedtext') && u.includes(`v=${videoId}`));
+          let potUrl = timedtextUrls().filter(u => u.includes('pot=')).pop()
+            ?? timedtextUrls().pop();
+          if (!potUrl) {
+            const btn = document.querySelector<HTMLButtonElement>('.ytp-subtitles-button');
+            if (btn) {
+              const wasOff = btn.getAttribute('aria-pressed') !== 'true';
+              if (wasOff) btn.click();
+              const deadline = Date.now() + 4000;
+              while (!potUrl && Date.now() < deadline) {
+                await new Promise(r => setTimeout(r, 300));
+                potUrl = timedtextUrls().pop();
+              }
+              if (wasOff && btn.isConnected) btn.click();
+            }
+          }
+          if (potUrl) await tryJson3(potUrl, 'pot');
+          else capFetchError += ' | pot:no-url';
+        }
         // 客户端轮换：YouTube 对各客户端分批要求 PO Token，某客户端被墙就换下一个
         // （yt-dlp 同款策略）。X-YouTube-Client-Name 用数字 client id
         if (!segments.length && apiKey) {
