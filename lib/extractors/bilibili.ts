@@ -1,4 +1,5 @@
 import { TranscriptResult, TranscriptSegment, VideoSummaryError } from '../types';
+import { fetchWbiPlayerData } from './bilibili-wbi';
 
 export function extractBvid(url: string): string | null {
   return url.match(/bilibili\.com\/video\/(BV[\w]+)/)?.[1] ?? null;
@@ -35,10 +36,21 @@ export async function fetchBilibiliTranscript(
   }
   if (j?.code === -101) throw new VideoSummaryError('NEED_LOGIN', '请登录 B 站后重试');
   if (j?.code !== 0) throw new VideoSummaryError('FETCH_FAILED', `player/v2 code=${j?.code}`);
-  const rawSubs = j?.data?.subtitle?.subtitles;
-  const subs: any[] = Array.isArray(rawSubs) ? rawSubs : [];
-  const subUrl = String(subs[0]?.subtitle_url ?? '');
-  if (!subs.length || !subUrl) throw new VideoSummaryError('NO_CAPTIONS', '该视频暂无字幕，暂不支持');
+  let data: any = j?.data;
+  let subs: any[] = Array.isArray(data?.subtitle?.subtitles) ? data.subtitle.subtitles : [];
+  let subUrl = String(subs[0]?.subtitle_url ?? '');
+  if (!subs.length || !subUrl) {
+    // 普通 v2 不返回字幕时，走 WBI 签名的 wbi/v2 兜底（AI 字幕常只在该接口返回）
+    const wbiData = await fetchWbiPlayerData(bvid, cid, fetcher);
+    const wbiSubs: any[] = Array.isArray(wbiData?.subtitle?.subtitles) ? wbiData.subtitle.subtitles : [];
+    const wbiSubUrl = String(wbiSubs[0]?.subtitle_url ?? '');
+    if (!wbiSubs.length || !wbiSubUrl) {
+      throw new VideoSummaryError('NO_CAPTIONS', '该视频暂无字幕，暂不支持');
+    }
+    data = wbiData;
+    subs = wbiSubs;
+    subUrl = wbiSubUrl;
+  }
   const subRes = await fetcher(normalizeSubUrl(subUrl), { credentials: 'include' });
   if (!subRes.ok) throw new VideoSummaryError('FETCH_FAILED', `字幕请求失败 ${subRes.status}`);
   let subJson: any;
@@ -51,7 +63,7 @@ export async function fetchBilibiliTranscript(
   if (!segments.length) throw new VideoSummaryError('NO_CAPTIONS', '字幕内容为空');
   return {
     videoId: bvid,
-    title: j?.data?.title ?? '',
+    title: data?.title ?? '',
     trackKind: String(subs[0].lan).startsWith('ai-') ? 'auto' : 'uploaded',
     language: subs[0].lan,
     segments,

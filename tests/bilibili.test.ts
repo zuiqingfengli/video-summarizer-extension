@@ -86,6 +86,46 @@ describe('fetchBilibiliTranscript', () => {
     expect(t.language).toBe('ai-zh');
   });
 
+  it('v2 无字幕 → WBI 兜底拿到 ai-zh 轨 → trackKind auto', async () => {
+    const v2 = { code: 0, data: { title: 'T', subtitle: { subtitles: [] } } };
+    const nav = {
+      code: 0,
+      data: {
+        wbi_img: {
+          img_url: 'https://i0.hdslb.com/bfs/wbi/7cd084941338484aae1ad9425b84077c.png',
+          sub_url: 'https://i0.hdslb.com/bfs/wbi/4932caff0ff746eab6f01bf08b70ac45.png',
+        },
+      },
+    };
+    const wbi = { code: 0, data: { title: 'WT', subtitle: { subtitles: [{ lan: 'ai-zh', subtitle_url: '//a/ai.json' }] } } };
+    const sub = { body: [{ from: 0, to: 1, content: 'ai字幕' }] };
+    const fetcher = vi.fn(async (url: string) => {
+      if (url.includes('/x/player/v2')) return { ok: true, json: async () => v2 };
+      if (url.includes('/x/web-interface/nav')) return { ok: true, json: async () => nav };
+      if (url.includes('/x/player/wbi/v2')) return { ok: true, json: async () => wbi };
+      if (url === 'https://a/ai.json') return { ok: true, json: async () => sub };
+      throw new Error(`unexpected url: ${url}`);
+    });
+    const t = await fetchBilibiliTranscript('BV1', 7, fetcher as any);
+    expect(t.trackKind).toBe('auto');
+    expect(t.language).toBe('ai-zh');
+    expect(t.title).toBe('WT');
+    expect(t.segments[0].text).toBe('ai字幕');
+    // v2 + nav + wbi/v2 + 字幕 = 4 次请求
+    expect(fetcher).toHaveBeenCalledTimes(4);
+    expect(String(fetcher.mock.calls[2][0])).toContain('/x/player/wbi/v2?bvid=BV1&cid=7&wts=');
+    expect(String(fetcher.mock.calls[2][0])).toMatch(/&w_rid=[0-9a-f]{32}$/);
+  });
+
+  it('v2 无字幕且 WBI 也失败 → NO_CAPTIONS', async () => {
+    const v2 = { code: 0, data: { subtitle: { subtitles: [] } } };
+    const fetcher = vi.fn(async (url: string) => {
+      if (url.includes('/x/player/v2')) return { ok: true, json: async () => v2 };
+      return { ok: false, status: 500 }; // nav / wbi 都失败
+    });
+    await expectErr(fetchBilibiliTranscript('BV1', 1, fetcher as any), 'NO_CAPTIONS');
+  });
+
   it('code -101 → NEED_LOGIN', async () => {
     const fetcher = vi.fn(async () => ({ ok: true, json: async () => ({ code: -101 }) }));
     await expectErr(fetchBilibiliTranscript('BV1', 1, fetcher as any), 'NEED_LOGIN');
