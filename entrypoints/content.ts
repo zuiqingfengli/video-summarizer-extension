@@ -119,20 +119,19 @@ export default defineContentScript({
           let cap = vcap();
           let potUrl: string | undefined;
           if (!cap) {
-            // 仅在字幕明确关闭时借 CC 按钮触发一次字幕加载（'true' 或缺省都不碰，
-            // 避免把用户已开的字幕关掉）；抓完恢复原状，finally 保证恢复点击必达
-            const btn = document.querySelector<HTMLButtonElement>('.ytp-subtitles-button');
-            const clicked = btn?.getAttribute('aria-pressed') === 'false';
+            // 不点 CC 按钮（会弄乱用户的字幕/自动翻译轨选择）——postMessage 让
+            // MAIN world 钩子用播放器 API 临时切轨产生 timedtext 请求，
+            // 抓完由 restore 指令精确恢复原轨道
+            window.postMessage({ __vsCapCmd: 'trigger', lang }, location.origin);
+            const deadline = Date.now() + 4000;
             try {
-              if (clicked) btn!.click();
-              const deadline = Date.now() + 4000;
               while (!cap && Date.now() < deadline) {
                 await new Promise(r => setTimeout(r, 300));
                 cap = vcap();
                 potUrl ||= timedtextUrls().pop();
               }
             } finally {
-              if (clicked && btn!.isConnected) btn!.click();
+              window.postMessage({ __vsCapCmd: 'restore' }, location.origin);
             }
           }
           if (cap) {

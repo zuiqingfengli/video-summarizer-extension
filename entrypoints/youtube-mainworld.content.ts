@@ -35,5 +35,32 @@ export default defineContentScript({
       }
       return (origOpen as any).call(this, method, url, ...rest);
     } as typeof XMLHttpRequest.prototype.open;
+
+    // 字幕抓取触发器：content script 发 postMessage 指令，本脚本用播放器 API
+    // 临时切换字幕轨（产生 timedtext 请求），再精确恢复原轨道——不点 CC 按钮，
+    // 不会弄乱用户的字幕/自动翻译选择（点 CC 会把轨道切到默认轨）
+    let capPrev: any;
+    window.addEventListener('message', (e) => {
+      const d = e.data;
+      if (d?.__vsCapCmd === 'trigger') {
+        try {
+          const p: any = document.querySelector('#movie_player');
+          const list = p?.getOption?.('captions', 'tracklist');
+          if (Array.isArray(list) && list.length) {
+            capPrev = p.getOption('captions', 'track') ?? null;
+            const lang = typeof d.lang === 'string' ? d.lang : '';
+            const pick = list.find((t: any) =>
+              String(t?.languageCode ?? '') === lang || String(t?.languageCode ?? '').startsWith(lang)
+            ) ?? list[0];
+            p.setOption('captions', 'track', pick);
+          }
+        } catch {}
+      } else if (d?.__vsCapCmd === 'restore' && capPrev !== undefined) {
+        try {
+          (document.querySelector('#movie_player') as any)?.setOption?.('captions', 'track', capPrev ?? {});
+        } catch {}
+        capPrev = undefined;
+      }
+    });
   },
 });
