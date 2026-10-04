@@ -38,36 +38,31 @@ export default defineContentScript({
         }
         const tracks = getCaptionTracks(pr);
         const title = pr?.videoDetails?.title ?? document.title;
-        // timedtext 在 SW 里裸请求会被 YouTube 返回空 body（缺 PO Token/会话）——
-        // 在页面上下文内 fetch 与播放器自身拉字幕完全同构（同源+带 cookie）。
-        // 字幕段直接随 payload 上行，SW 失败时仍可按 tracks 回源兜底。
-        const track = pickTrack(tracks, await summaryLang());
+        const lang = await summaryLang();
+        // 级联三路取字幕：① 页面同源 timedtext  ② Innertube get_transcript（"显示
+        // 文字稿"面板 API） ③ ANDROID 客户端 player（不受 PO Token 限制，其
+        // captionTracks 可裸抓）。任一成功即止，失败细节汇总进 capFetchError。
         let segments: TranscriptSegment[] = [];
         let capFetchError = '';
-        if (track) {
-          // fmt=json3 必须覆写而非追加：部分 baseUrl 自带 fmt=srv3，重复参数被忽略会返回 XML
+        let track = pickTrack(tracks, lang);
+        const tryJson3 = async (baseUrl: string | undefined, tag: string) => {
+          if (!baseUrl) return;
           try {
-            const res = await fetch(json3Url(track.baseUrl));
+            // fmt=json3 必须覆写而非追加：部分 baseUrl 自带 fmt=srv3，重复参数被忽略会返回 XML
+            const res = await fetch(json3Url(baseUrl));
             const text = res.ok ? await res.text() : '';
-            if (!res.ok) capFetchError = `HTTP ${res.status}`;
-            else if (!text) capFetchError = 'empty body';
-            else {
-              try { segments = parseJson3(JSON.parse(text)); }
-              catch { capFetchError = `not-json: ${text.slice(0, 100)}`; }
-            }
-          } catch (e: any) {
-            capFetchError = `fetch: ${String(e?.message ?? e).slice(0, 80)}`;
-          }
-        }
-        if (!segments.length && track && !capFetchError) capFetchError = 'parsed-empty';
-
-        // timedtext 放空（exp=xpe → 需 PO Token）→ 走 Innertube get_transcript，
-        // 即播放器"显示文字稿"面板的官方 API，params token 在 engagementPanels 里
+            if (!res.ok) { capFetchError += ` | ${tag}:HTTP${res.status}`; return; }
+            if (!text) { capFetchError += ` | ${tag}:empty`; return; }
+            try { segments = parseJson3(JSON.parse(text)); }
+            catch { capFetchError += ` | ${tag}:not-json ${text.slice(0, 60)}`; }
+          } catch (e: any) { capFetchError += ` | ${tag}:${String(e?.message ?? e).slice(0, 60)}`; }
+        };
+        const cfg = await probePage<any>(
+          "window.ytcfg?.get ? { k: window.ytcfg.get('INNERTUBE_API_KEY'), v: window.ytcfg.get('INNERTUBE_CLIENT_VERSION') } : null"
+        );
+        if (track) await tryJson3(track.baseUrl, 'tt');
         if (!segments.length) {
           const params = getTranscriptParams(pr);
-          const cfg = await probePage<any>(
-            "window.ytcfg?.get ? { k: window.ytcfg.get('INNERTUBE_API_KEY'), v: window.ytcfg.get('INNERTUBE_CLIENT_VERSION') } : null"
-          );
           if (params && cfg?.k) {
             const j = await fetch(`https://www.youtube.com/youtubei/v1/get_transcript?key=${cfg.k}`, {
               method: 'POST',
@@ -78,9 +73,30 @@ export default defineContentScript({
               }),
             }).then(r => (r.ok ? r.json() : null)).catch(() => null);
             if (j) segments = parseGetTranscript(j);
-            if (!segments.length) capFetchError += ' | get_transcript empty';
+            if (!segments.length) capFetchError += ' | gt:empty';
           } else {
-            capFetchError += ` | no transcript params/ytcfg`;
+            capFetchError += ` | gt:no-params${cfg?.k ? '' : '/ytcfg'}`;
+          }
+        }
+        if (!segments.length && cfg?.k) {
+          const apr = await fetch(`https://www.youtube.com/youtubei/v1/player?key=${cfg.k}`, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'X-YouTube-Client-Name': '3',
+              'X-YouTube-Client-Version': '20.10.38',
+            },
+            body: JSON.stringify({
+              context: { client: { clientName: 'ANDROID', clientVersion: '20.10.38', androidSdkVersion: 34, hl: 'en' } },
+              videoId,
+            }),
+          }).then(r => (r.ok ? r.json() : null)).catch(() => null);
+          const atrack = pickTrack(getCaptionTracks(apr), lang);
+          if (atrack) {
+            await tryJson3(atrack.baseUrl, 'droid');
+            if (segments.length) track = atrack;
+          } else {
+            capFetchError += ' | droid:no-tracks';
           }
         }
         return {
