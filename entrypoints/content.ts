@@ -57,29 +57,35 @@ export default defineContentScript({
             catch { capFetchError += ` | ${tag}:not-json ${text.slice(0, 60)}`; }
           } catch (e: any) { capFetchError += ` | ${tag}:${String(e?.message ?? e).slice(0, 60)}`; }
         };
-        const cfg = await probePage<any>(
-          "window.ytcfg?.get ? { k: window.ytcfg.get('INNERTUBE_API_KEY'), v: window.ytcfg.get('INNERTUBE_CLIENT_VERSION') } : null"
-        );
+        // ytcfg 的 INNERTUBE_API_KEY/CLIENT_VERSION 既在 window.ytcfg 也在 HTML 内嵌
+        // ytcfg.set({...}) 里——DOM 正则提取不依赖 probe，更抗 CSP
+        const pageHtml = document.documentElement.innerHTML;
+        const apiKey = pageHtml.match(/"INNERTUBE_API_KEY":"([^"]+)"/)?.[1]
+          ?? await probePage<string>("window.ytcfg?.get?.('INNERTUBE_API_KEY') ?? window.ytcfg?.data_?.INNERTUBE_API_KEY ?? null")
+          ?? undefined;
+        const clientVer = pageHtml.match(/"INNERTUBE_CLIENT_VERSION":"([^"]+)"/)?.[1]
+          ?? await probePage<string>("window.ytcfg?.get?.('INNERTUBE_CLIENT_VERSION') ?? window.ytcfg?.data_?.INNERTUBE_CLIENT_VERSION ?? null")
+          ?? undefined;
         if (track) await tryJson3(track.baseUrl, 'tt');
         if (!segments.length) {
           const params = getTranscriptParams(pr);
-          if (params && cfg?.k) {
-            const j = await fetch(`https://www.youtube.com/youtubei/v1/get_transcript?key=${cfg.k}`, {
+          if (params && apiKey) {
+            const j = await fetch(`https://www.youtube.com/youtubei/v1/get_transcript?key=${apiKey}`, {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({
-                context: { client: { clientName: 'WEB', clientVersion: cfg.v, hl: 'en' } },
+                context: { client: { clientName: 'WEB', clientVersion: clientVer, hl: 'en' } },
                 params,
               }),
             }).then(r => (r.ok ? r.json() : null)).catch(() => null);
             if (j) segments = parseGetTranscript(j);
             if (!segments.length) capFetchError += ' | gt:empty';
           } else {
-            capFetchError += ` | gt:no-params${cfg?.k ? '' : '/ytcfg'}`;
+            capFetchError += ` | gt:no-params${apiKey ? '' : '/ytcfg'}`;
           }
         }
-        if (!segments.length && cfg?.k) {
-          const apr = await fetch(`https://www.youtube.com/youtubei/v1/player?key=${cfg.k}`, {
+        if (!segments.length && apiKey) {
+          const apr = await fetch(`https://www.youtube.com/youtubei/v1/player?key=${apiKey}`, {
             method: 'POST',
             headers: {
               'Content-Type': 'application/json',
