@@ -414,9 +414,41 @@ export class SummaryPanel {
     }
   }
 
+  // 分享前确认：telegra.ph 是公开第三方页面，发出去收不回——必须先让用户知情
+  private confirmShare(): Promise<boolean> {
+    return new Promise(resolve => {
+      const b = this.body();
+      if (!b) return resolve(false);
+      b.querySelector('.vs-notice')?.remove();
+      const n = document.createElement('div');
+      n.className = 'vs-notice';
+      const span = document.createElement('span');
+      span.textContent = '将发布到 telegra.ph 公开页面（仅总结文本，不含字幕原文）';
+      n.appendChild(span);
+      const wrap = document.createElement('span');
+      wrap.style.whiteSpace = 'nowrap';
+      const mkBtn = (t: string, v: boolean) => {
+        const a = document.createElement('a');
+        a.href = '#';
+        a.textContent = t;
+        a.addEventListener('click', e => { e.preventDefault(); n.remove(); resolve(v); });
+        return a;
+      };
+      wrap.appendChild(mkBtn('发布', true));
+      const sep = document.createElement('span');
+      sep.textContent = ' / ';
+      wrap.appendChild(sep);
+      wrap.appendChild(mkBtn('取消', false));
+      n.appendChild(wrap);
+      b.prepend(n);
+    });
+  }
+
   // 分享：SW 端发 telegra.ph 匿名页，回链复制进剪贴板
   private async share() {
     if (this.destroyed || this.expInFlight) return;
+    if (!await this.confirmShare()) return;
+    if (this.destroyed) return;
     this.expInFlight = true;
     try {
       const payload = await this.getPayload(this.pickedTrack());

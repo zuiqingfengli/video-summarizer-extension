@@ -21,9 +21,13 @@ export async function summarizeTranscript(
   if (chunks.length === 1) {
     return callAndParse(provider, buildFinalPrompt(chunks[0].text, lang), t.segments, lang);
   }
+  // notes 分批并发：长视频从 N 次串行降为 N/3 轮；限流 3 防端点/本地模型被打爆
+  const CONCURRENCY = 3;
   const notes: string[] = [];
-  for (const [i, c] of chunks.entries()) {
-    notes.push(await provider.complete(buildNotesPrompt(c, i + 1, chunks.length, lang)));
+  for (let i = 0; i < chunks.length; i += CONCURRENCY) {
+    const batch = chunks.slice(i, i + CONCURRENCY);
+    notes.push(...await Promise.all(batch.map((c, j) =>
+      provider.complete(buildNotesPrompt(c, i + j + 1, chunks.length, lang)))));
   }
   return callAndParse(provider, buildReducePrompt(notes.join('\n\n'), lang), t.segments, lang);
 }

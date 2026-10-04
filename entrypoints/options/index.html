@@ -1,30 +1,46 @@
 <!doctype html><html lang="zh"><head><meta charset="utf-8"><title>视频总结 · 设置</title>
 <style>
-body{font:14px/1.8 sans-serif;max-width:560px;margin:32px auto;padding:0 16px;color:#111}
-label{display:block;margin-top:14px;font-weight:600}
-input,select{width:100%;padding:8px;margin-top:4px;border:1px solid #d1d5db;border-radius:6px;box-sizing:border-box}
-fieldset{margin-top:14px;border:1px solid #e5e7eb;border-radius:8px}
-button{margin-top:18px;padding:9px 20px;background:#2563eb;color:#fff;border:0;border-radius:6px;cursor:pointer}
-#status{margin-left:12px;color:#059669}
-.hint{color:#6b7280;font-size:12px;font-weight:400}
-#history .hrow{display:flex;align-items:center;gap:8px;padding:6px 0;border-bottom:1px solid #f3f4f6;font-size:13px}
+:root{--bg:#fff;--fg:#171717;--muted:#6b7280;--border:#e8e8e8;--card:#f7f7f8;--hover:#efefef;--accent:#2563eb;--err:#b91c1c;--ok:#059669}
+@media (prefers-color-scheme:dark){
+:root{--bg:#131314;--fg:#e8e8ea;--muted:#9ca3af;--border:#2e2e32;--card:#1f1f22;--hover:#2a2a2e;--accent:#60a5fa;--err:#f87171;--ok:#34d399}}
+*{box-sizing:border-box}
+body{font:14px/1.7 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;max-width:640px;margin:36px auto;padding:0 20px 48px;color:var(--fg);background:var(--bg)}
+h1{font-size:18px;margin:0 0 4px}
+.sub{color:var(--muted);font-size:12px;margin-bottom:22px}
+fieldset{margin-top:14px;border:1px solid var(--border);border-radius:12px;padding:16px 18px;background:var(--card)}
+legend{font-weight:600;font-size:13px;padding:0 8px}
+label{display:block;margin-top:12px;font-weight:500;font-size:13px}
+input[type=text],input[type=password],select{width:100%;padding:8px 10px;margin-top:5px;border:1px solid var(--border);border-radius:8px;background:var(--bg);color:var(--fg);font:inherit}
+input:focus,select:focus{outline:none;border-color:var(--accent);box-shadow:0 0 0 2px color-mix(in srgb,var(--accent) 18%,transparent)}
+input[type=radio],input[type=checkbox]{accent-color:var(--accent);width:auto;margin-right:6px}
+button{padding:9px 22px;background:var(--accent);color:#fff;border:0;border-radius:8px;cursor:pointer;font:inherit;font-weight:500;transition:opacity .15s,transform .1s}
+button:hover{opacity:.92}
+button:active{transform:scale(.98)}
+button:disabled{opacity:.5;cursor:default}
+button.ghost{background:transparent;color:var(--muted);border:1px solid var(--border)}
+button.ghost:hover{background:var(--hover);opacity:1}
+.btnrow{display:flex;gap:10px;align-items:center;margin-top:20px}
+#status{color:var(--ok);font-size:13px}
+.hint{color:var(--muted);font-size:12px;font-weight:400;margin-top:3px}
+#history .hrow{display:flex;align-items:center;gap:8px;padding:7px 0;border-bottom:1px solid var(--border);font-size:13px}
 #history .hrow:last-child{border-bottom:0}
-#history .htag{flex:none;padding:1px 6px;border-radius:4px;font-size:11px;color:#fff;background:#2563eb}
+#history .htag{flex:none;padding:1px 7px;border-radius:5px;font-size:11px;color:#fff;background:var(--accent)}
 #history .htag.mm{background:#7c3aed}
-#history .htag.src{background:#6b7280}
+#history .htag.src{background:var(--muted)}
 #history .htitle{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-#history .htitle a{color:#111;text-decoration:none}
-#history .htitle a:hover{text-decoration:underline}
-#history .hmeta{flex:none;color:#9ca3af;font-size:12px}
-#history .hdel{flex:none;margin:0;padding:2px 8px;background:#fff;color:#dc2626;border:1px solid #fecaca;border-radius:4px;font-size:12px}
-#history .hdel:hover{background:#fef2f2}
-#history .empty{color:#9ca3af;padding:8px 0}
+#history .htitle a{color:var(--fg);text-decoration:none}
+#history .htitle a:hover{color:var(--accent);text-decoration:underline}
+#history .hmeta{flex:none;color:var(--muted);font-size:12px}
+#history .hdel{flex:none;margin:0;padding:3px 10px;background:transparent;color:var(--err);border:1px solid var(--border);border-radius:6px;font-size:12px;font-weight:400}
+#history .hdel:hover{background:var(--hover);opacity:1}
+#history .empty{color:var(--muted);padding:8px 0;font-size:13px}
 </style></head><body>
-<h1>视频总结 · 设置</h1>
+<h1>视频总结</h1>
+<p class="sub">YouTube / Bilibili 视频 AI 总结 · BYOK 与本地模型</p>
 <fieldset><legend>模型来源</legend>
-<label><input type="radio" name="mode" value="auto" style="width:auto"> 自动（优先自带 Key，否则用浏览器内置 AI）</label>
-<label><input type="radio" name="mode" value="byok" style="width:auto"> 自带 API Key（BYOK）</label>
-<label><input type="radio" name="mode" value="nano" style="width:auto"> 浏览器内置 AI（Gemini Nano，需 Chrome 128+）</label>
+<label><input type="radio" name="mode" value="auto"> 自动（优先自带 Key，否则用浏览器内置 AI）</label>
+<label><input type="radio" name="mode" value="byok"> 自带 API Key（BYOK）</label>
+<label><input type="radio" name="mode" value="nano"> 浏览器内置 AI（Gemini Nano，需 Chrome 128+）</label>
 </fieldset>
 <fieldset><legend>BYOK 配置（OpenAI 兼容协议）</legend>
 <label>服务商
@@ -36,15 +52,20 @@ button{margin-top:18px;padding:9px 20px;background:#2563eb;color:#fff;border:0;b
 <option value="https://dashscope.aliyuncs.com/compatible-mode">通义千问</option>
 <option value="">自定义</option>
 </select></label>
-<label>Endpoint <input id="endpoint" placeholder="https://api.deepseek.com"><span class="hint">不含 /chat/completions 后缀</span></label>
+<label>Endpoint <input id="endpoint" type="text" placeholder="https://api.deepseek.com"><span class="hint">不含 /chat/completions 后缀</span></label>
 <label>API Key <input id="apiKey" type="password" placeholder="sk-..."><span class="hint">仅保存在本机浏览器，不会上传</span></label>
-<label>模型 <input id="model" placeholder="deepseek-chat"></label>
+<label>模型 <input id="model" type="text" placeholder="deepseek-chat"></label>
 </fieldset>
+<fieldset><legend>偏好</legend>
 <label>总结语言
 <select id="lang"><option value="zh">中文</option><option value="en">English</option></select></label>
-<label><input type="checkbox" id="panelOpen" style="width:auto"> 打开视频页时自动展开面板</label>
+<label><input type="checkbox" id="panelOpen"> 打开视频页时自动展开面板</label>
+</fieldset>
+<div class="btnrow">
 <button id="save">保存</button>
-<button id="clearCache" style="background:#6b7280">清除总结缓存</button><span id="status"></span>
+<button id="clearCache" class="ghost">清除总结缓存</button>
+<span id="status"></span>
+</div>
 <p class="hint">总结内容与视频不符时可尝试清除缓存后重新生成。</p>
 <fieldset><legend>总结历史</legend>
 <div id="history"><p class="empty">加载中…</p></div>
