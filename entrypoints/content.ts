@@ -30,10 +30,11 @@ export default defineContentScript({
           // getPlayerResponse 始终反映当前播放器实例（SPA 换视频后全局变量可能仍是旧视频的）
           'document.querySelector("#movie_player")?.getPlayerResponse?.() ?? window.ytInitialPlayerResponse'
         );
+        let htmlCache = '';
         // 双重保险：以 URL videoId 为准校验，旧播放器数据/错误响应一律丢弃重取
         if (pr?.videoDetails?.videoId !== videoId) {
-          const html = await fetch(location.href).then(r => r.text()).catch(() => '');
-          const fresh = extractJsonObject(html, 'ytInitialPlayerResponse');
+          htmlCache = await fetch(location.href).then(r => r.text()).catch(() => '');
+          const fresh = extractJsonObject(htmlCache, 'ytInitialPlayerResponse');
           pr = fresh?.videoDetails?.videoId === videoId ? fresh : null;
         }
         const tracks = getCaptionTracks(pr);
@@ -57,15 +58,25 @@ export default defineContentScript({
             catch { capFetchError += ` | ${tag}:not-json ${text.slice(0, 60)}`; }
           } catch (e: any) { capFetchError += ` | ${tag}:${String(e?.message ?? e).slice(0, 60)}`; }
         };
-        // ytcfg 的 INNERTUBE_API_KEY/CLIENT_VERSION 既在 window.ytcfg 也在 HTML 内嵌
-        // ytcfg.set({...}) 里——DOM 正则提取不依赖 probe，更抗 CSP
+        // INNERTUBE_API_KEY/CLIENT_VERSION 三源兜底：live DOM 内嵌 ytcfg.set script、
+        // 抓取页 HTML（必要时补一次 fetch）、window.ytcfg probe（CSP 可能拦）。
+        // 正则与 yt-dlp 的网页提取思路一致
+        const cfgRe = (name: string, html: string) =>
+          html.match(new RegExp(`"${name}":"([^"]+)"`))?.[1];
+        let cfgSrc = '';
         const pageHtml = document.documentElement.innerHTML;
-        const apiKey = pageHtml.match(/"INNERTUBE_API_KEY":"([^"]+)"/)?.[1]
-          ?? await probePage<string>("window.ytcfg?.get?.('INNERTUBE_API_KEY') ?? window.ytcfg?.data_?.INNERTUBE_API_KEY ?? null")
-          ?? undefined;
-        const clientVer = pageHtml.match(/"INNERTUBE_CLIENT_VERSION":"([^"]+)"/)?.[1]
-          ?? await probePage<string>("window.ytcfg?.get?.('INNERTUBE_CLIENT_VERSION') ?? window.ytcfg?.data_?.INNERTUBE_CLIENT_VERSION ?? null")
-          ?? undefined;
+        let apiKey = cfgRe('INNERTUBE_API_KEY', pageHtml) ?? cfgRe('INNERTUBE_API_KEY', htmlCache);
+        let clientVer = cfgRe('INNERTUBE_CLIENT_VERSION', pageHtml) ?? cfgRe('INNERTUBE_CLIENT_VERSION', htmlCache);
+        if (!apiKey) {
+          htmlCache ||= await fetch(location.href).then(r => r.text()).catch(() => '');
+          apiKey = cfgRe('INNERTUBE_API_KEY', htmlCache);
+          clientVer ||= cfgRe('INNERTUBE_CLIENT_VERSION', htmlCache);
+          cfgSrc = 'fetch';
+        } else cfgSrc = 'dom';
+        apiKey ??= await probePage<string>("window.ytcfg?.get?.('INNERTUBE_API_KEY') ?? window.ytcfg?.data_?.INNERTUBE_API_KEY ?? null") ?? undefined;
+        if (apiKey && cfgSrc === 'fetch') cfgSrc = 'probe';
+        clientVer ??= await probePage<string>("window.ytcfg?.get?.('INNERTUBE_CLIENT_VERSION') ?? window.ytcfg?.data_?.INNERTUBE_CLIENT_VERSION ?? null") ?? undefined;
+        if (!apiKey) cfgSrc = 'none';
         if (track) await tryJson3(track.baseUrl, 'tt');
         if (!segments.length) {
           const params = getTranscriptParams(pr);
@@ -81,7 +92,7 @@ export default defineContentScript({
             if (j) segments = parseGetTranscript(j);
             if (!segments.length) capFetchError += ' | gt:empty';
           } else {
-            capFetchError += ` | gt:no-params${apiKey ? '' : '/ytcfg'}`;
+            capFetchError += ` | gt:no-params/key:${cfgSrc}`;
           }
         }
         if (!segments.length && apiKey) {
