@@ -58,4 +58,14 @@ describe('OpenAICompatProvider', () => {
     await expect(new OpenAICompatProvider(cfg, fetcher as any).complete({ system: '', user: '' }))
       .rejects.toMatchObject({ code: 'LLM_FAILED' });
   });
+
+  it('invokes fetcher with undefined this (native fetch requires global this)', async () => {
+    // 模拟原生 fetch 的 Illegal invocation：非 undefined 的 this 直接抛
+    const fetcher = vi.fn(function (this: any) {
+      if (this !== undefined) throw new Error('Illegal invocation');
+      return Promise.resolve({ ok: true, json: async () => ({ choices: [{ message: { content: 'S' } }] }) });
+    });
+    const p = new OpenAICompatProvider(cfg, fetcher as any);
+    expect(await p.complete({ system: '', user: '' })).toBe('S');
+  });
 });

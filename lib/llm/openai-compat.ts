@@ -17,7 +17,10 @@ export class OpenAICompatProvider implements LLMProvider {
     const url = `${this.cfg.endpoint.replace(/\/+$/, '')}/chat/completions`;
     let res: Response;
     try {
-      res = await this.fetcher(url, {
+      // 必须取出再裸调：this.fetcher() 会让 this=provider 实例，
+      // 原生 fetch 要求 this 是 WorkerGlobalScope/Window，否则抛 Illegal invocation
+      const fetcher = this.fetcher;
+      res = await fetcher(url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${this.cfg.apiKey}` },
         body: JSON.stringify({
