@@ -18,7 +18,7 @@ export interface SummarizeRequest extends VideoRef {
   tracks?: CaptionTrack[];   // YouTube: content script 已从页面收集
 }
 export type SummarizeResponse =
-  | { ok: true; summary: Summary; fromCache?: boolean }
+  | { ok: true; summary: Summary; title?: string; fromCache?: boolean }
   | { ok: false; code: string; message: string };
 
 export interface Deps {
@@ -68,7 +68,7 @@ export async function handleSummarize(req: SummarizeRequest, deps?: Partial<Deps
     });
     if (!req.regenerate) {
       const hit = await getCached(key, d.storage);
-      if (hit) return { ok: true, summary: hit, fromCache: true };
+      if (hit) return { ok: true, summary: hit, title: req.title, fromCache: true };
     }
     const provider = await d.resolveProvider(settings);
     const transcript = await d.fetchTranscript(req, settings);
@@ -78,7 +78,9 @@ export async function handleSummarize(req: SummarizeRequest, deps?: Partial<Deps
     // 降级结果（rawText）可能是瞬时故障导致，不缓存——下次打开应重试
     // setCached 失败（配额满/序列化错误）不应把成功结果变成报错
     if (!summary.rawText) await setCached(key, summary, d.storage).catch(() => {});
-    return { ok: true, summary };
+    // transcript.title 是服务端返回的标题（B站为 player/v2 数据）——若真拿错视频会暴露；
+    // 为空时退回请求携带的页面标题
+    return { ok: true, summary, title: transcript.title || req.title };
   } catch (e: any) {
     return errorResult(e);
   }

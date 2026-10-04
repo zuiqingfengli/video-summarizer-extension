@@ -11,9 +11,10 @@ export function renderChaptersHtml(chapters: Chapter[]): string {
   ).join('');
 }
 
-export function renderSummaryHtml(s: Summary): string {
-  if (s.rawText) return `<div class="vs-raw">${escapeHtml(s.rawText)}</div>`;
-  return `
+export function renderSummaryHtml(s: Summary, title?: string): string {
+  const titleHtml = title ? `<p class="vs-title">${escapeHtml(title)}</p>` : '';
+  if (s.rawText) return `${titleHtml}<div class="vs-raw">${escapeHtml(s.rawText)}</div>`;
+  return `${titleHtml}
     <p class="vs-tldr">${escapeHtml(s.tldr)}</p>
     <ul class="vs-points">${s.keyPoints.map(k => `<li>${escapeHtml(k)}</li>`).join('')}</ul>
     <div class="vs-chapters">${renderChaptersHtml(s.chapters)}</div>`;
