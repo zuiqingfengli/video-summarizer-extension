@@ -91,7 +91,7 @@ export type AskResponse =
 
 // 超过此长度不再把全量字幕塞进 context（P2 简化：截断而非 chunk 检索）
 const QA_CONTEXT_MAX = 50_000;
-const TRUNCATED_MARK = '\n…[后续内容已截断]';
+const TRUNCATED_MARK = { zh: '\n…[后续内容已截断]', en: '\n…[remaining transcript truncated]' };
 
 export async function handleAsk(req: AskRequest, deps?: Partial<Deps>): Promise<AskResponse> {
   if (typeof req?.question !== 'string' || !req.question.trim()) {
@@ -105,12 +105,13 @@ export async function handleAsk(req: AskRequest, deps?: Partial<Deps>): Promise<
     let transcript = getTranscript(key);
     if (!transcript) {
       transcript = await d.fetchTranscript(req, settings);
-      putTranscript(key, transcript);
+      // 空结果不写入 store——否则重试路径不再回源
+      if (transcript.segments.length) putTranscript(key, transcript);
     }
     if (!transcript.segments.length) throw new VideoSummaryError('NO_CAPTIONS', '字幕内容为空');
     let context = formatSegments(transcript.segments);
     if (context.length > QA_CONTEXT_MAX) {
-      context = context.slice(0, QA_CONTEXT_MAX) + TRUNCATED_MARK;
+      context = context.slice(0, QA_CONTEXT_MAX) + TRUNCATED_MARK[settings.summaryLanguage];
     }
     const provider = await d.resolveProvider(settings);
     const answer = await provider.complete(buildQaPrompt(context, req.question, settings.summaryLanguage));
