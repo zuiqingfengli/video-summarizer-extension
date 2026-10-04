@@ -94,6 +94,26 @@ describe('handleSummarize', () => {
     expect(entry.tldr).toBe('T'); // 已重写为真实总结而非旧内容
     expect(entry._vid).toBe('v1');
   });
+  it('bilibili：有 _vid 但无 _sv 的条目同样不可信（修复前写入的串P内容）', async () => {
+    const storage = fakeStorage();
+    // 修复前的新格式条目：有 _vid 元数据但无 _sv 模式版本
+    await storage.set({ 'sum:bilibili:BV1-c100:nano:nano:zh': { tldr: 'POISONED', keyPoints: [], chapters: [], _vid: 'BV1-c100', _cachedAt: Date.now() } });
+    const d = deps({ storage });
+    const r = await handleSummarize({ source: 'bilibili', videoId: 'BV1', cid: 100 }, d);
+    expect(r).toMatchObject({ ok: true });
+    expect(d.fetchTranscript).toHaveBeenCalledTimes(1);
+    const entry = (await storage.get('sum:bilibili:BV1-c100:nano:nano:zh'))['sum:bilibili:BV1-c100:nano:nano:zh'];
+    expect(entry.tldr).toBe('T');
+    expect(entry._sv).toBe(2); // 重写为新版本
+  });
+  it('youtube：有 _vid 的条目仍正常命中（不波及无辜缓存）', async () => {
+    const storage = fakeStorage();
+    await storage.set({ 'sum:youtube:v1:nano:nano:zh': { tldr: 'GOOD', keyPoints: [], chapters: [], _vid: 'v1', _cachedAt: Date.now() } });
+    const d = deps({ storage });
+    const r = await handleSummarize({ source: 'youtube', videoId: 'v1' }, d);
+    expect(r).toMatchObject({ ok: true, fromCache: true });
+    expect(d.fetchTranscript).not.toHaveBeenCalled();
+  });
 });
 
   it('缓存值附带历史页元数据（_title/_source/_vid/_url）', async () => {
