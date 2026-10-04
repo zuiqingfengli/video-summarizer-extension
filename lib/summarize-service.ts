@@ -7,6 +7,9 @@ import { resolveProvider, providerKeyHint } from './llm/router';
 import { fetchYouTubeTranscript, type CaptionTrack } from './extractors/youtube';
 import { fetchBilibiliTranscript } from './extractors/bilibili';
 import { summarizeTranscript } from './summarize';
+import { formatSegments } from './summarize/transcript';
+import { buildQaPrompt } from './summarize/qa-prompt';
+import { getTranscript, putTranscript, transcriptKey, videoStoreId } from './transcript-store';
 
 export interface SummarizeRequest extends VideoRef {
   regenerate?: boolean;
@@ -33,19 +36,29 @@ export const defaultFetchTranscript: Deps['fetchTranscript'] = async (req, setti
   return fetchBilibiliTranscript(req.videoId, req.cid);
 };
 
-export async function handleSummarize(req: SummarizeRequest, deps?: Partial<Deps>): Promise<SummarizeResponse> {
-  const d: Deps = {
+// handleSummarize / handleAsk 共用的依赖组装与错误映射
+function buildDeps(deps?: Partial<Deps>): Deps {
+  return {
     fetchTranscript: deps?.fetchTranscript ?? defaultFetchTranscript,
     getSettings: deps?.getSettings ?? getSettings,
     resolveProvider: deps?.resolveProvider ?? resolveProvider,
     storage: deps?.storage ?? browser.storage.local,
   };
+}
+function errorResult(e: any): { ok: false; code: string; message: string } {
+  const code = e instanceof VideoSummaryError ? e.code
+    : (typeof e?.code === 'string' && ERROR_CODES.has(e.code) ? e.code : 'FETCH_FAILED');
+  return { ok: false, code, message: String(e?.message ?? e) };
+}
+
+export async function handleSummarize(req: SummarizeRequest, deps?: Partial<Deps>): Promise<SummarizeResponse> {
+  const d = buildDeps(deps);
   try {
     const settings = await d.getSettings();
     // 缓存键身份从 settings 推导，不探测 provider——缓存命中不应依赖 provider 存活
     const hint = providerKeyHint(settings);
     // B站多 P 视频共享 bvid，cid 必须并入缓存键，否则分 P 互相串缓存
-    const vid = req.source === 'bilibili' && req.cid ? `${req.videoId}-c${req.cid}` : req.videoId;
+    const vid = videoStoreId(req.source, req.videoId, req.cid);
     const key = cacheKey({
       source: req.source, videoId: vid,
       provider: hint.provider, model: hint.model, lang: settings.summaryLanguage,
@@ -57,13 +70,52 @@ export async function handleSummarize(req: SummarizeRequest, deps?: Partial<Deps
     const provider = await d.resolveProvider(settings);
     const transcript = await d.fetchTranscript(req, settings);
     const summary = await summarizeTranscript(provider, transcript, settings.summaryLanguage);
+    // transcript 存入 SW 内存供问答/导出/导图复用（缓存命中路径不 fetch，也就无 transcript 可写）
+    putTranscript(transcriptKey(req.source, req.videoId, req.cid), transcript);
     // 降级结果（rawText）可能是瞬时故障导致，不缓存——下次打开应重试
     // setCached 失败（配额满/序列化错误）不应把成功结果变成报错
     if (!summary.rawText) await setCached(key, summary, d.storage).catch(() => {});
     return { ok: true, summary };
   } catch (e: any) {
-    const code = e instanceof VideoSummaryError ? e.code
-      : (typeof e?.code === 'string' && ERROR_CODES.has(e.code) ? e.code : 'FETCH_FAILED');
-    return { ok: false, code, message: String(e?.message ?? e) };
+    return errorResult(e);
+  }
+}
+
+export interface AskRequest extends VideoRef {
+  tracks?: CaptionTrack[];
+  question: string;
+}
+export type AskResponse =
+  | { ok: true; answer: string }
+  | { ok: false; code: string; message: string };
+
+// 超过此长度不再把全量字幕塞进 context（P2 简化：截断而非 chunk 检索）
+const QA_CONTEXT_MAX = 50_000;
+const TRUNCATED_MARK = '\n…[后续内容已截断]';
+
+export async function handleAsk(req: AskRequest, deps?: Partial<Deps>): Promise<AskResponse> {
+  if (typeof req?.question !== 'string' || !req.question.trim()) {
+    return { ok: false, code: 'FETCH_FAILED', message: '问题为空' };
+  }
+  const d = buildDeps(deps);
+  try {
+    const settings = await d.getSettings();
+    // store miss 时用请求携带的 payload（source/videoId/cid/tracks）回源——SW 重启后自动恢复
+    const key = transcriptKey(req.source, req.videoId, req.cid);
+    let transcript = getTranscript(key);
+    if (!transcript) {
+      transcript = await d.fetchTranscript(req, settings);
+      putTranscript(key, transcript);
+    }
+    if (!transcript.segments.length) throw new VideoSummaryError('NO_CAPTIONS', '字幕内容为空');
+    let context = formatSegments(transcript.segments);
+    if (context.length > QA_CONTEXT_MAX) {
+      context = context.slice(0, QA_CONTEXT_MAX) + TRUNCATED_MARK;
+    }
+    const provider = await d.resolveProvider(settings);
+    const answer = await provider.complete(buildQaPrompt(context, req.question, settings.summaryLanguage));
+    return { ok: true, answer };
+  } catch (e: any) {
+    return errorResult(e);
   }
 }

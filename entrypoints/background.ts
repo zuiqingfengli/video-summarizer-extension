@@ -1,6 +1,6 @@
 import { defineBackground } from 'wxt/sandbox';
 import { browser } from 'wxt/browser';
-import { handleSummarize, type SummarizeRequest } from '../lib/summarize-service';
+import { handleAsk, handleSummarize, type AskRequest, type SummarizeRequest } from '../lib/summarize-service';
 import { getSettings, saveSettings } from '../lib/settings';
 
 export default defineBackground(() => {
@@ -13,6 +13,9 @@ export default defineBackground(() => {
         switch (msg?.type) {
           case 'SUMMARIZE':
             sendResponse(await handleSummarize(msg as SummarizeRequest));
+            break;
+          case 'ASK_VIDEO':
+            sendResponse(await handleAsk(msg as AskRequest));
             break;
           case 'GET_SETTINGS':
             sendResponse({ ok: true, settings: await getSettings() });
