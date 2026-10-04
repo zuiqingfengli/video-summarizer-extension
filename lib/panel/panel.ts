@@ -103,7 +103,8 @@ export class SummaryPanel {
     });
     p.querySelector('.vs-qa-send')!.addEventListener('click', () => void this.ask());
     p.querySelector<HTMLInputElement>('.vs-qa-input')!.addEventListener('keydown', e => {
-      if (e.key === 'Enter') void this.ask();
+      // isComposing：中文输入法组词中按 Enter 是上屏候选词，不应触发提交
+      if (e.key === 'Enter' && !e.isComposing) void this.ask();
     });
   }
 
@@ -193,7 +194,15 @@ export class SummaryPanel {
 
   // 导图请求每次都走后台（后台有 'mm' 前缀缓存，重复点开开销小）
   private async showMindmap() {
-    if (this.destroyed || this.mmInFlight) return;
+    if (this.destroyed) return;
+    // 与 summarize dedupe 同构：在飞时重开面板，恢复 loading 态而非静默无反应
+    if (this.mmInFlight) {
+      const mv0 = this.mindmapView();
+      if (mv0) mv0.innerHTML = '<p>正在生成思维导图…</p>';
+      this.showView('mindmap');
+      this.setBtnDisabled('.vs-mindmap', true);
+      return;
+    }
     const mv = this.mindmapView();
     if (!mv) return;
     this.mmInFlight = true;
@@ -290,7 +299,8 @@ export class SummaryPanel {
       n.appendChild(a);
     }
     b.prepend(n);
-    setTimeout(() => n.remove(), 3_000);
+    // 带重试的错误提示保留到用户操作/下条 notice；纯提示 4s 自动消失
+    if (!retry) setTimeout(() => n.remove(), 4_000);
   }
 
   private async ask() {
@@ -313,6 +323,12 @@ export class SummaryPanel {
     await this.sendQuestion(q, item);
   }
 
+  // 失败后把问题回填输入框（用户不必重打），仅在输入框仍为空时回填
+  private restoreQuestion(q: string) {
+    const input = this.shadow.querySelector<HTMLInputElement>('.vs-qa-input');
+    if (input && !input.value) input.value = q;
+  }
+
   private async sendQuestion(q: string, item: HTMLElement) {
     try {
       const payload = await this.getPayload();
@@ -327,6 +343,7 @@ export class SummaryPanel {
       } else {
         a.classList.add('vs-err');
         a.textContent = res?.message ?? '出错了';
+        this.restoreQuestion(q);
         this.addQaRetry(item, q);
       }
     } catch (e: any) {
@@ -335,6 +352,7 @@ export class SummaryPanel {
       if (!a) return;
       a.classList.add('vs-err');
       a.textContent = String(e?.message ?? e);
+      this.restoreQuestion(q);
       this.addQaRetry(item, q);
     } finally {
       this.qaInFlight = false;
