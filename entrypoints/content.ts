@@ -105,7 +105,7 @@ export default defineContentScript({
       }
       // bilibili：__INITIAL_STATE__.videoData.pages[p-1].cid 是多 P 视频的正确 cid
       const videoId = extractBvid(location.href) ?? '';
-      const p = Number(new URLSearchParams(location.search).get('p') ?? '1');
+      const urlP = Number(new URLSearchParams(location.search).get('p') ?? '1');
       let init = await probePage<any>('window.__INITIAL_STATE__');
       // SPA 换视频后 __INITIAL_STATE__ 可能残留旧视频数据（B站路由不更新它）——
       // bvid 与 URL 对不上即脏数据，从服务端渲染的当前页 HTML 重新提取；
@@ -116,6 +116,13 @@ export default defineContentScript({
         init = fresh?.videoData?.bvid === videoId ? fresh : null;
       }
       const pages: any[] = init?.videoData?.pages ?? [];
+      // 分P序号：DOM 当前P高亮标记（合集连播/页面内换P可能不同步 URL）> URL ?p > 1
+      const domP = await probePage<any>(
+        `(()=>{const cur=document.querySelector('#multi_page .cur-page,#multi_page li.on,.video-pod__list .video-pod__item--active,.video-pod__item.active');
+        if(!cur)return 0;const list=Array.from(document.querySelectorAll('#multi_page .page-list li,.video-pod__list .video-pod__item'));
+        const i=list.indexOf(cur);return i>=0?i+1:0})()`
+      );
+      const p = Number(domP) || urlP;
       const cid = pages[p - 1]?.cid ?? init?.videoData?.cid;
       return { source: 'bilibili', videoId, cid, p, title: init?.videoData?.title ?? document.title };
     };

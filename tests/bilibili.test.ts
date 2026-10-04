@@ -162,6 +162,34 @@ describe('fetchBilibiliTranscript', () => {
       .mockResolvedValueOnce({ ok: true, json: async () => ({ body: [] }) });
     await expectErr(fetchBilibiliTranscript('BV1', 1, fetcher as any), 'NO_CAPTIONS');
   });
+
+  it('响应 bvid 与请求不符（串P/脏cid）→ 按 view API 重解析 cid 重试', async () => {
+    const wrong = { code: 0, data: { bvid: 'BV-OTHER', title: '别的视频', subtitle: { subtitles: [{ lan: 'zh', subtitle_url: '//a/w.json' }] } } };
+    const right = { code: 0, data: { bvid: 'BV1', title: 'T', subtitle: { subtitles: [{ lan: 'zh', subtitle_url: '//a/b.json' }] } } };
+    const fetcher = vi.fn(async (url: string) => {
+      if (url.includes('cid=999')) return { ok: true, json: async () => wrong };
+      if (url.includes('/web-interface/view')) {
+        return { ok: true, json: async () => ({ code: 0, data: { pages: [{ cid: 42 }] } }) };
+      }
+      if (url.includes('cid=42')) return { ok: true, json: async () => right };
+      if (url === 'https://a/b.json') return { ok: true, json: async () => ({ body: [{ from: 0, to: 1, content: 'hi' }] }) };
+      throw new Error(`unexpected url: ${url}`);
+    });
+    const t = await fetchBilibiliTranscript('BV1', 999, fetcher as any, 1);
+    expect(t.title).toBe('T');
+    expect(t.segments[0].text).toBe('hi');
+  });
+
+  it('重试后 bvid 仍不符 → FETCH_FAILED 分P数据异常', async () => {
+    const wrong = { code: 0, data: { bvid: 'BV-OTHER', title: 'W', subtitle: { subtitles: [] } } };
+    const fetcher = vi.fn(async (url: string) => {
+      if (url.includes('/web-interface/view')) {
+        return { ok: true, json: async () => ({ code: 0, data: { pages: [{ cid: 42 }] } }) };
+      }
+      return { ok: true, json: async () => wrong };
+    });
+    await expectErr(fetchBilibiliTranscript('BV1', 999, fetcher as any), 'FETCH_FAILED', '分P数据异常');
+  });
 });
 
 describe('resolveBilibiliCid', () => {

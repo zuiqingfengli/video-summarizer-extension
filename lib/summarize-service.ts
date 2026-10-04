@@ -59,7 +59,7 @@ export const defaultFetchTranscript: Deps['fetchTranscript'] = async (req, setti
   }
   // cid 缺失（页面状态脏/提取失败）时用 view API 按 bvid+p 解析，避免拿错视频字幕
   const cid = req.cid ?? await resolveBilibiliCid(req.videoId, req.p ?? 1);
-  return fetchBilibiliTranscript(req.videoId, cid);
+  return fetchBilibiliTranscript(req.videoId, cid, fetch, req.p ?? 1);
 };
 
 // handleSummarize / handleAsk 共用的依赖组装与错误映射
@@ -91,7 +91,9 @@ export async function handleSummarize(req: SummarizeRequest, deps?: Partial<Deps
     });
     if (!req.regenerate) {
       const hit = await getCached<Summary & CacheMeta>(key, d.storage);
-      if (hit) return { ok: true, summary: hit, title: req.title ?? hit._title, debug: `cache:${key}`, fromCache: true };
+      // 无 _vid 元数据的是旧格式缓存——可能由脏构建写入串P内容，删除后按 miss 重新生成
+      if (hit && !hit._vid) await d.storage.remove(key).catch(() => {});
+      else if (hit) return { ok: true, summary: hit, title: req.title ?? hit._title, debug: `cache:${key}`, fromCache: true };
     }
     const provider = await d.resolveProvider(settings);
     const transcript = await d.fetchTranscript(req, settings);
@@ -176,8 +178,10 @@ export async function handleMindmap(req: MindmapRequest, deps?: Partial<Deps>): 
       source: req.source, videoId: vid,
       provider: hint.provider, model: hint.model, lang,
     }, 'mm');
-    const hit = await getCached<MindmapNode>(key, d.storage);
-    if (hit) return { ok: true, mindmap: hit, fromCache: true };
+    const hit = await getCached<MindmapNode & CacheMeta>(key, d.storage);
+    // 同总结缓存：无元数据的旧条目不可信
+    if (hit && !hit._vid) await d.storage.remove(key).catch(() => {});
+    else if (hit) return { ok: true, mindmap: hit, fromCache: true };
     const mmMeta = {
       _title: req.title, _source: req.source, _vid: vid,
       _url: videoUrl(req.source, req.videoId, req.p),
@@ -241,7 +245,8 @@ export async function handleExport(req: ExportRequest, deps?: Partial<Deps>): Pr
       provider: hint.provider, model: hint.model, lang: settings.summaryLanguage,
     });
     const summary = await getCached<Summary & CacheMeta>(key, d.storage);
-    if (!summary) return { ok: false, code: 'FETCH_FAILED', message: '请先生成总结' };
+    // 无 _vid 元数据的旧缓存不可信（可能串P），要求重新生成
+    if (!summary?._vid) return { ok: false, code: 'FETCH_FAILED', message: '请先生成总结' };
     const url = summary._url || videoUrl(req.source, req.videoId, req.p);
     const title = req.title || summary._title || getTranscript(transcriptKey(req.source, req.videoId, req.cid, req.p))?.title || req.videoId;
     return { ok: true, filename: exportFilename(vid, 'md'), content: buildMarkdown(summary, { title, url }) };
@@ -267,7 +272,7 @@ export async function handleShare(req: ShareRequest, deps?: Partial<Deps>): Prom
       provider: hint.provider, model: hint.model, lang: settings.summaryLanguage,
     });
     const summary = await getCached<Summary & CacheMeta>(key, d.storage);
-    if (!summary) return { ok: false, code: 'FETCH_FAILED', message: '请先生成总结' };
+    if (!summary?._vid) return { ok: false, code: 'FETCH_FAILED', message: '请先生成总结' };
     const url = summary._url || videoUrl(req.source, req.videoId, req.p);
     const title = req.title || summary._title || req.videoId;
     const link = await shareSummaryToTelegraph(summary, title, url, d.storage);

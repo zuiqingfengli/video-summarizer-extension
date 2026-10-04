@@ -43,9 +43,7 @@ export async function resolveBilibiliCid(
   return Number(cid);
 }
 
-export async function fetchBilibiliTranscript(
-  bvid: string, cid: number, fetcher: typeof fetch = fetch,
-): Promise<TranscriptResult> {
+async function fetchPlayerV2Data(bvid: string, cid: number, fetcher: typeof fetch): Promise<any> {
   const res = await fetcher(
     `https://api.bilibili.com/x/player/v2?bvid=${bvid}&cid=${cid}`,
     { credentials: 'include' },
@@ -59,7 +57,22 @@ export async function fetchBilibiliTranscript(
   }
   if (j?.code === -101) throw new VideoSummaryError('NEED_LOGIN', '请登录 B 站后重试');
   if (j?.code !== 0) throw new VideoSummaryError('FETCH_FAILED', `player/v2 code=${j?.code}`);
-  let data: any = j?.data;
+  return j?.data;
+}
+
+export async function fetchBilibiliTranscript(
+  bvid: string, cid: number, fetcher: typeof fetch = fetch, p = 1,
+): Promise<TranscriptResult> {
+  // 归属校验：传入的 cid 若属于别的视频（脏页面状态/分P错配），player/v2 可能按 cid
+  // 返回那个视频的数据——用响应携带的 bvid 校验，不一致按 view API 权威解析重试一次
+  let data: any = await fetchPlayerV2Data(bvid, cid, fetcher);
+  if (data?.bvid && data.bvid !== bvid) {
+    cid = await resolveBilibiliCid(bvid, p, fetcher);
+    data = await fetchPlayerV2Data(bvid, cid, fetcher);
+    if (data?.bvid && data.bvid !== bvid) {
+      throw new VideoSummaryError('FETCH_FAILED', '分P数据异常，请刷新页面重试');
+    }
+  }
   let subs: any[] = Array.isArray(data?.subtitle?.subtitles) ? data.subtitle.subtitles : [];
   let subUrl = String(subs[0]?.subtitle_url ?? '');
   if (!subs.length || !subUrl) {

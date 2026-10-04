@@ -156,6 +156,13 @@ describe('handleExport', () => {
     const r = await handleExport({ source: 'youtube', videoId: 'v1', kind: 'md' }, d);
     expect(r).toMatchObject({ ok: false, code: 'FETCH_FAILED', message: '请先生成总结' });
   });
+  it('md: 无元数据的旧缓存视为未生成', async () => {
+    const storage = fakeStorage();
+    await storage.set({ 'sum:youtube:v1:nano:nano:zh': { tldr: 'OLD', keyPoints: [], chapters: [] } });
+    const d = deps({ storage });
+    const r = await handleExport({ source: 'youtube', videoId: 'v1', kind: 'md' }, d);
+    expect(r).toMatchObject({ ok: false, code: 'FETCH_FAILED', message: '请先生成总结' });
+  });
   it('rejects unknown kind', async () => {
     const d = deps();
     const r = await handleExport({ source: 'youtube', videoId: 'v1', kind: 'txt' as any }, d);

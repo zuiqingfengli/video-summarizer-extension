@@ -82,6 +82,18 @@ describe('handleSummarize', () => {
     expect(r).toMatchObject({ ok: true, fromCache: true });
     expect(d.fetchTranscript).toHaveBeenCalledTimes(2);
   });
+  it('无 _vid 元数据的旧缓存视为不可信：删除并重新生成', async () => {
+    const storage = fakeStorage();
+    // 旧格式条目（无元数据）——可能是串P污染内容；测试配置下 hint=nano:nano
+    await storage.set({ 'sum:youtube:v1:nano:nano:zh': { tldr: 'POISONED', keyPoints: [], chapters: [], _cachedAt: Date.now() } });
+    const d = deps({ storage });
+    const r = await handleSummarize({ source: 'youtube', videoId: 'v1' }, d);
+    expect(r).toMatchObject({ ok: true });
+    expect(d.fetchTranscript).toHaveBeenCalledTimes(1); // 未命中，重新生成
+    const entry = (await storage.get('sum:youtube:v1:nano:nano:zh'))['sum:youtube:v1:nano:nano:zh'];
+    expect(entry.tldr).toBe('T'); // 已重写为真实总结而非旧内容
+    expect(entry._vid).toBe('v1');
+  });
 });
 
   it('缓存值附带历史页元数据（_title/_source/_vid/_url）', async () => {
