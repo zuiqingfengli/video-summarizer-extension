@@ -4,6 +4,7 @@ export interface VideoRef {
   source: VideoSource; videoId: string; cid?: number; p?: number; title?: string;
   // YouTube：字幕在页面上下文内抓取后随请求上行（timedtext 在 SW 无会话会被放空 body）
   segments?: TranscriptSegment[]; trackKind?: 'uploaded' | 'auto'; language?: string;
+  capFetchError?: string; // 页面内 timedtext 抓取失败的诊断信息（状态码/响应片段）
 }
 export interface TranscriptResult {
   videoId: string; title: string; trackKind: 'uploaded' | 'auto'; language?: string;

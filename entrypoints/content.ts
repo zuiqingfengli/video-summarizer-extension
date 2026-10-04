@@ -43,13 +43,26 @@ export default defineContentScript({
         // 字幕段直接随 payload 上行，SW 失败时仍可按 tracks 回源兜底。
         const track = pickTrack(tracks, await summaryLang());
         let segments: TranscriptSegment[] = [];
+        let capFetchError = '';
         if (track) {
           const sep = track.baseUrl.includes('?') ? '&' : '?';
-          const json = await fetch(`${track.baseUrl}${sep}fmt=json3`).then(r => (r.ok ? r.json() : null)).catch(() => null);
-          if (json) segments = parseJson3(json);
+          const url = `${track.baseUrl}${sep}fmt=json3`;
+          try {
+            const res = await fetch(url);
+            const text = res.ok ? await res.text() : '';
+            if (!res.ok) capFetchError = `HTTP ${res.status}`;
+            else if (!text) capFetchError = 'empty body';
+            else {
+              try { segments = parseJson3(JSON.parse(text)); }
+              catch { capFetchError = `not-json: ${text.slice(0, 100)}`; }
+            }
+          } catch (e: any) {
+            capFetchError = `fetch: ${String(e?.message ?? e).slice(0, 80)}`;
+          }
         }
+        if (!segments.length && track && !capFetchError) capFetchError = 'parsed-empty';
         return {
-          source: 'youtube', videoId, title, tracks, segments,
+          source: 'youtube', videoId, title, tracks, segments, capFetchError,
           trackKind: track?.kind === 'asr' ? 'auto' : 'uploaded',
           language: track?.languageCode,
         };

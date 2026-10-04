@@ -44,7 +44,15 @@ export const defaultFetchTranscript: Deps['fetchTranscript'] = async (req, setti
         language: req.language,
       };
     }
-    return fetchYouTubeTranscript(req.videoId, req.title ?? '', req.tracks ?? [], settings.summaryLanguage);
+    try {
+      return await fetchYouTubeTranscript(req.videoId, req.title ?? '', req.tracks ?? [], settings.summaryLanguage);
+    } catch (e: any) {
+      // 页面侧抓取细节附带上报：定位 timedtext 到底返回了什么
+      if (e instanceof VideoSummaryError && req.capFetchError) {
+        throw new VideoSummaryError(e.code, `${e.message}（页面抓取: ${req.capFetchError}）`);
+      }
+      throw e;
+    }
   }
   // cid 缺失（页面状态脏/提取失败）时用 view API 按 bvid+p 解析，避免拿错视频字幕
   const cid = req.cid ?? await resolveBilibiliCid(req.videoId, req.p ?? 1);
