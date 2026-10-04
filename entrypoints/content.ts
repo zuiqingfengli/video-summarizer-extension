@@ -95,25 +95,36 @@ export default defineContentScript({
             capFetchError += ` | gt:no-params/key:${cfgSrc}`;
           }
         }
+        // 客户端轮换：YouTube 对各客户端分批要求 PO Token，某客户端被墙就换下一个
+        // （yt-dlp 同款策略）。X-YouTube-Client-Name 用数字 client id
         if (!segments.length && apiKey) {
-          const apr = await fetch(`https://www.youtube.com/youtubei/v1/player?key=${apiKey}`, {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              'X-YouTube-Client-Name': '3',
-              'X-YouTube-Client-Version': '20.10.38',
-            },
-            body: JSON.stringify({
-              context: { client: { clientName: 'ANDROID', clientVersion: '20.10.38', androidSdkVersion: 34, hl: 'en' } },
-              videoId,
-            }),
-          }).then(r => (r.ok ? r.json() : null)).catch(() => null);
-          const atrack = pickTrack(getCaptionTracks(apr), lang);
-          if (atrack) {
-            await tryJson3(atrack.baseUrl, 'droid');
-            if (segments.length) track = atrack;
-          } else {
-            capFetchError += ' | droid:no-tracks';
+          const clients = [
+            { tag: 'droid', name: 'ANDROID', ver: '20.10.38', id: '3', extra: { androidSdkVersion: 34 } },
+            { tag: 'ios', name: 'IOS', ver: '20.10.4', id: '5', extra: { deviceModel: 'iPhone16,2' } },
+            { tag: 'mweb', name: 'MWEB', ver: '2.20250311.03.00', id: '2', extra: {} },
+          ];
+          for (const c of clients) {
+            const apr = await fetch(`https://www.youtube.com/youtubei/v1/player?key=${apiKey}`, {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                'X-YouTube-Client-Name': c.id,
+                'X-YouTube-Client-Version': c.ver,
+              },
+              body: JSON.stringify({
+                context: { client: { clientName: c.name, clientVersion: c.ver, hl: 'en', ...c.extra } },
+                videoId,
+              }),
+            }).then(r => (r.ok ? r.json() : null)).catch(() => null);
+            if (!apr) { capFetchError += ` | ${c.tag}:req-fail`; continue; }
+            const atracks = getCaptionTracks(apr);
+            const atrack = pickTrack(atracks, lang);
+            if (!atrack) {
+              capFetchError += ` | ${c.tag}:${apr.playabilityStatus?.status ?? 'ok'}-no-caps`;
+              continue;
+            }
+            await tryJson3(atrack.baseUrl, c.tag);
+            if (segments.length) { track = atrack; break; }
           }
         }
         return {
