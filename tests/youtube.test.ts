@@ -198,16 +198,18 @@ describe('getTranscriptParams', () => {
 });
 
 describe('parseGetTranscript', () => {
+  const cue = (startMs: string, durationMs: string, cueObj: any) =>
+    ({ transcriptCueGroupRenderer: { cues: [{ transcriptCueRenderer: { startMs, durationMs, cue: cueObj } }] } });
   const gt = {
-    actions: [{ updateEngagementPanelAction: { content: { transcriptRenderer: { body: { transcriptBodyRenderer: { cueGroups: [
-      { transcriptCueGroupRenderer: { cues: [
-        { transcriptCueRenderer: { startMs: '1000', durationMs: '2000', cue: { simpleText: 'hello world' } } },
-        { transcriptCueRenderer: { startMs: '3500', durationMs: '500', cue: { runs: [{ text: 'next' }, { text: ' line' }] } } },
-      ] } } },
-      { transcriptCueGroupRenderer: { cues: [
-        { transcriptCueRenderer: { startMs: '5000', durationMs: '0', cue: { simpleText: '  ' } } },
-      ] } },
-    ] } } } } } }],
+    actions: [{
+      updateEngagementPanelAction: { content: { transcriptRenderer: { body: { transcriptBodyRenderer: {
+        cueGroups: [
+          cue('1000', '2000', { simpleText: 'hello world' }),
+          cue('3500', '500', { runs: [{ text: 'next' }, { text: ' line' }] }),
+          cue('5000', '0', { simpleText: '   ' }),
+        ],
+      } } } } },
+    }],
   };
   it('parses cueGroups to segments', () => {
     const segs = parseGetTranscript(gt);
