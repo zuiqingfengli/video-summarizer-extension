@@ -5,47 +5,88 @@ import type { CaptionTrack } from '../extractors/youtube';
 
 type SettingsResponse = { ok?: boolean; settings?: { panelDefaultOpen?: boolean } };
 
+// 设计基调：Kimi 式极简黑白——单强调色 #2563eb，其余全灰阶；
+// 暗色经 CSS 变量 + prefers-color-scheme 跟随系统（YouTube/B站深色页不刺眼）。
 const CSS = `
 :host{all:initial}
-.vs-fab{position:fixed;right:16px;top:120px;z-index:99999;background:#2563eb;color:#fff;border:0;border-radius:20px;padding:8px 14px;font:13px sans-serif;cursor:pointer;box-shadow:0 2px 8px rgba(0,0,0,.3)}
-.vs-panel{position:fixed;right:0;top:0;bottom:0;width:340px;z-index:99998;background:#fff;color:#111;font:13px/1.6 sans-serif;box-shadow:-2px 0 12px rgba(0,0,0,.15);display:flex;flex-direction:column}
-.vs-head{display:flex;justify-content:space-between;align-items:center;padding:10px 14px;border-bottom:1px solid #eee;font-weight:600}
-.vs-body{flex:1;overflow-y:auto;padding:12px 14px}
-.vs-close{border:0;background:none;cursor:pointer;font-size:16px}
-.vs-title{margin:0 0 8px;font-size:12px;color:#6b7280;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
-.vs-debug{margin:8px 0 0;font-size:11px;color:#9ca3af;font-family:monospace;word-break:break-all}
+.vs-panel{--bg:#fff;--fg:#171717;--muted:#6b7280;--border:#e8e8e8;--card:#f7f7f8;--hover:#efefef;--accent:#2563eb;--chipbg:#eff6ff;--notice-bg:#fef3c7;--notice-fg:#92400e;--err:#b91c1c}
+@media (prefers-color-scheme:dark){
+.vs-panel{--bg:#161617;--fg:#e8e8ea;--muted:#9ca3af;--border:#2e2e32;--card:#1f1f22;--hover:#2a2a2e;--accent:#60a5fa;--chipbg:#1d3350;--notice-bg:#3a2f12;--notice-fg:#fbbf24;--err:#f87171}}
+.vs-fab{position:fixed;right:16px;top:120px;z-index:99999;width:40px;height:40px;border-radius:50%;background:#2563eb;color:#fff;border:0;display:flex;align-items:center;justify-content:center;cursor:pointer;box-shadow:0 2px 10px rgba(37,99,235,.4);transition:transform .15s,box-shadow .15s}
+.vs-fab:hover{transform:scale(1.08);box-shadow:0 4px 14px rgba(37,99,235,.5)}
+.vs-fab svg{width:18px;height:18px}
+.vs-panel{position:fixed;right:0;top:0;bottom:0;width:340px;z-index:99998;display:flex;flex-direction:column;background:var(--bg);color:var(--fg);font:13px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;box-shadow:-2px 0 16px rgba(0,0,0,.18);animation:vs-in .18s ease-out}
+@keyframes vs-in{from{transform:translateX(24px);opacity:0}to{transform:none;opacity:1}}
+.vs-head{display:flex;justify-content:space-between;align-items:center;padding:12px 14px 6px;font-weight:600;font-size:14px}
+.vs-head-btns{display:flex;gap:2px}
+.vs-ibtn{display:flex;align-items:center;justify-content:center;width:30px;height:30px;border:0;border-radius:8px;background:transparent;color:var(--muted);cursor:pointer;transition:background .15s,color .15s}
+.vs-ibtn:hover{background:var(--hover);color:var(--fg)}
+.vs-ibtn:disabled{opacity:.4;cursor:default}
+.vs-ibtn svg{width:16px;height:16px;display:block}
+.vs-tabs{display:flex;gap:2px;padding:0 10px;border-bottom:1px solid var(--border)}
+.vs-tab{flex:1;padding:8px 4px;border:0;background:none;font:inherit;font-size:13px;color:var(--muted);cursor:pointer;border-bottom:2px solid transparent;margin-bottom:-1px;transition:color .15s}
+.vs-tab:hover{color:var(--fg)}
+.vs-tab.active{color:var(--fg);border-bottom-color:var(--accent);font-weight:600}
+.vs-body{flex:1;overflow-y:auto;padding:14px}
+.vs-summary-view,.vs-mindmap-view,.vs-qa-view{animation:vs-fade .15s ease}
+@keyframes vs-fade{from{opacity:0}to{opacity:1}}
+.vs-title{margin:0 0 8px;font-size:12px;color:var(--muted);overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
+.vs-debug{margin:8px 0 0;font-size:11px;color:var(--muted);font-family:monospace;word-break:break-all;opacity:.7}
 .vs-tldr{margin:0 0 10px;font-weight:600}
 .vs-points{margin:0 0 12px;padding-left:18px}
 .vs-points li{margin:3px 0}
-.vs-raw{white-space:pre-wrap;color:#333}
-.vs-chapter{display:block;width:100%;text-align:left;border:1px solid #e5e7eb;border-radius:8px;background:#fff;padding:8px;margin:6px 0;cursor:pointer;font:inherit}
-.vs-chapter:hover{background:#f3f4f6}
-.vs-ts{color:#2563eb;font-variant-numeric:tabular-nums;margin-right:8px}
-.vs-chapter p{margin:4px 0 0;color:#555}
-.vs-hint{color:#6b7280;font-size:12px}
-.vs-err{color:#b91c1c}
-.vs-retry{margin-top:8px;padding:5px 12px;border:1px solid #d1d5db;border-radius:6px;background:#fff;cursor:pointer}
-.vs-go-settings{color:#2563eb}
-.vs-actions{padding:8px 14px;border-top:1px solid #eee;display:flex;flex-wrap:wrap;gap:6px}
-.vs-actions button{flex:1;min-width:56px;padding:5px 4px;border:1px solid #d1d5db;border-radius:6px;background:#fff;cursor:pointer;font-size:12px}
-.vs-actions button:disabled{opacity:.5;cursor:default}
-.vs-qa{display:flex;gap:6px;padding:8px 14px;border-top:1px solid #eee}
-.vs-qa-input{flex:1;min-width:0;padding:6px 8px;border:1px solid #d1d5db;border-radius:6px;font:inherit}
-.vs-qa-send{padding:6px 12px;border:0;border-radius:6px;background:#2563eb;color:#fff;cursor:pointer}
+.vs-raw{white-space:pre-wrap}
+.vs-chapter{display:block;width:100%;text-align:left;border:1px solid var(--border);border-radius:10px;background:var(--card);padding:9px 10px;margin:8px 0;cursor:pointer;font:inherit;color:var(--fg);transition:border-color .15s,transform .15s}
+.vs-chapter:hover{border-color:var(--accent);transform:translateY(-1px)}
+.vs-ts{display:inline-block;background:var(--chipbg);color:var(--accent);border-radius:5px;padding:0 7px;font-size:11px;font-weight:600;font-variant-numeric:tabular-nums;margin-right:8px;line-height:1.7}
+.vs-chapter b{font-weight:600}
+.vs-chapter p{margin:4px 0 0;color:var(--muted)}
+.vs-hint{color:var(--muted);font-size:12px}
+.vs-err{color:var(--err)}
+.vs-retry{margin-top:8px;padding:5px 14px;border:1px solid var(--border);border-radius:8px;background:transparent;color:var(--fg);cursor:pointer;font:inherit}
+.vs-retry:hover{background:var(--hover)}
+.vs-go-settings{color:var(--accent)}
+.vs-skel .vs-sk{display:block;height:13px;border-radius:6px;background:var(--hover);margin:11px 0;position:relative;overflow:hidden}
+.vs-skel .vs-sk::after{content:'';position:absolute;inset:0;background:linear-gradient(90deg,transparent,rgba(255,255,255,.45),transparent);animation:vs-shimmer 1.2s infinite;transform:translateX(-100%)}
+@keyframes vs-shimmer{to{transform:translateX(100%)}}
+.vs-actions{padding:8px 12px;border-top:1px solid var(--border);display:flex;align-items:center;gap:2px}
+.vs-track{flex:1;min-width:0;padding:5px 8px;border:1px solid var(--border);border-radius:8px;background:var(--card);color:var(--fg);font:inherit;font-size:12px;margin-right:6px}
+.vs-tools{display:flex;gap:2px;margin-left:auto}
+.vs-menu-wrap{position:relative}
+.vs-menu{position:absolute;bottom:38px;right:0;background:var(--bg);border:1px solid var(--border);border-radius:10px;box-shadow:0 6px 20px rgba(0,0,0,.16);padding:4px;min-width:132px;z-index:5}
+.vs-menu button{display:flex;align-items:center;gap:8px;width:100%;padding:8px 10px;border:0;border-radius:6px;background:none;font:inherit;font-size:13px;color:var(--fg);cursor:pointer;text-align:left}
+.vs-menu button:hover{background:var(--hover)}
+.vs-qa{display:flex;gap:6px;padding:10px 12px;border-top:1px solid var(--border)}
+.vs-qa-input{flex:1;min-width:0;padding:7px 10px;border:1px solid var(--border);border-radius:8px;background:var(--card);color:var(--fg);font:inherit}
+.vs-qa-input:focus{outline:none;border-color:var(--accent)}
+.vs-qa-send{flex:none;width:32px;height:32px;display:flex;align-items:center;justify-content:center;border:0;border-radius:8px;background:var(--accent);color:#fff;cursor:pointer}
 .vs-qa-send:disabled{opacity:.5;cursor:default}
-.vs-qa-item{margin:10px 0;padding:8px 10px;border-left:3px solid #d1d5db;background:#f9fafb;border-radius:4px}
-.vs-qa-q{margin:0 0 4px;font-weight:600}
-.vs-qa-a{margin:0;white-space:pre-wrap;color:#333}
-.vs-notice{display:flex;justify-content:space-between;align-items:center;gap:8px;background:#fef3c7;color:#92400e;padding:6px 10px;border-radius:6px;margin-bottom:8px;font-size:12px}
-.vs-notice a{color:#92400e;text-decoration:underline;cursor:pointer;white-space:nowrap}
-.vs-track{width:100%;padding:5px 8px;border:1px solid #d1d5db;border-radius:6px;background:#fff;font:inherit;margin-bottom:6px}
-.vs-back{color:#2563eb;display:inline-block;margin-bottom:8px}
-.vs-mm ul{margin:4px 0 4px 2px;padding-left:16px;border-left:1px solid #e5e7eb}
+.vs-qa-send svg{width:15px;height:15px}
+.vs-qa-item{margin:0 0 10px;padding:10px 12px;background:var(--card);border-radius:10px}
+.vs-qa-q{margin:0 0 6px;font-weight:600}
+.vs-qa-a{margin:0;white-space:pre-wrap;color:var(--fg)}
+.vs-qa-empty{color:var(--muted);font-size:12px;margin:6px 0 0}
+.vs-notice{display:flex;justify-content:space-between;align-items:center;gap:8px;background:var(--notice-bg);color:var(--notice-fg);padding:7px 10px;border-radius:8px;margin-bottom:10px;font-size:12px}
+.vs-notice a{color:var(--notice-fg);text-decoration:underline;cursor:pointer;white-space:nowrap}
+.vs-mm ul{margin:4px 0 4px 2px;padding-left:16px;border-left:1px solid var(--border)}
 .vs-mm li{margin:3px 0}
 .vs-mm summary{cursor:pointer;font-weight:600}
 .vs-mm>details>summary{font-size:14px}
 `;
 
+// 内联 SVG icon——Shadow DOM 里零依赖最稳（stroke=currentColor 跟主题变量走）
+const ICON = {
+  doc: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M5 2.5h7l3 3V17.5H5z"/><path d="M8 8h4M8 11h4M8 14h2.5"/></svg>',
+  regen: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9"/><path d="M13.5 1.5v3h-3"/></svg>',
+  download: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2.5v7.5m0 0L5 7.2m3 2.8l3-2.8"/><path d="M3 13.5h10"/></svg>',
+  copy: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="5.5" y="5.5" width="8" height="8.5" rx="1.5"/><path d="M10.5 5.5v-2A1.5 1.5 0 0 0 9 2H4.5A1.5 1.5 0 0 0 3 3.5V9a1.5 1.5 0 0 0 1.5 1.5h1"/></svg>',
+  share: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M8 9.5V2.5m0 0L4.5 6M8 2.5l3.5 3.5"/><path d="M3.5 8.5v4A1.5 1.5 0 0 0 5 14h6a1.5 1.5 0 0 0 1.5-1.5v-4"/></svg>',
+  gear: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><circle cx="8" cy="8" r="2.2"/><path d="M8 1.8v1.7M8 12.5v1.7M1.8 8h1.7M12.5 8h1.7M3.7 3.7l1.2 1.2M11.1 11.1l1.2 1.2M12.3 3.7l-1.2 1.2M4.9 11.1l-1.2 1.2"/></svg>',
+  close: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M4 4l8 8M12 4l-8 8"/></svg>',
+  send: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 13.5V3.5m0 0L4 7.5m4-4l4 4"/></svg>',
+};
+
+type Tab = 'summary' | 'mm' | 'qa';
 type State = 'idle' | 'loading' | 'done' | 'error';
 
 export class SummaryPanel {
@@ -58,6 +99,7 @@ export class SummaryPanel {
   private qaInFlight = false;    // ASK_VIDEO 在飞
   private destroyed = false;
   private tracks: CaptionTrack[] = [];
+  private mmLoaded = false;      // 导图已生成过——tab 重复切换不重发请求
 
   constructor(
     private getPayload: (pickedTrack?: CaptionTrack) => Promise<any>,
@@ -86,7 +128,8 @@ export class SummaryPanel {
   private renderFab() {
     const btn = document.createElement('button');
     btn.className = 'vs-fab';
-    btn.textContent = '总结视频';
+    btn.title = 'AI 总结';
+    btn.innerHTML = ICON.doc;
     btn.onclick = () => { this.open(); void this.summarize(); };
     this.shadow.appendChild(btn);
   }
@@ -96,21 +139,34 @@ export class SummaryPanel {
     this.shadow.querySelector('.vs-fab')?.remove();
     const p = document.createElement('div');
     p.className = 'vs-panel';
-    p.innerHTML = `<div class="vs-head"><span>视频总结</span><button class="vs-close">✕</button></div>
-      <div class="vs-body"><div class="vs-summary-view"></div><div class="vs-mindmap-view" hidden></div></div>
-      <div class="vs-qa"><input class="vs-qa-input" placeholder="问这个视频…"/><button class="vs-qa-send">提问</button></div>
-      <div class="vs-actions"><select class="vs-track" hidden></select><button class="vs-regen">重新生成</button><button class="vs-mindmap">思维导图</button><button class="vs-exp-md">导出MD</button><button class="vs-copy-md">复制MD</button><button class="vs-exp-srt">导出字幕</button><button class="vs-share">分享</button><button class="vs-settings">设置</button></div>`;
+    p.innerHTML = `<div class="vs-head"><span>视频总结</span><span class="vs-head-btns"><button class="vs-ibtn vs-settings" title="设置">${ICON.gear}</button><button class="vs-ibtn vs-close" title="关闭">${ICON.close}</button></span></div>
+      <div class="vs-tabs"><button class="vs-tab active" data-tab="summary">总结</button><button class="vs-tab" data-tab="mm">导图</button><button class="vs-tab" data-tab="qa">问答</button></div>
+      <div class="vs-body"><div class="vs-summary-view"></div><div class="vs-mindmap-view" hidden></div><div class="vs-qa-view" hidden><div class="vs-qa-list"></div><p class="vs-qa-empty">对这个视频提问，AI 会基于字幕内容回答</p></div></div>
+      <div class="vs-qa" hidden><input class="vs-qa-input" placeholder="问这个视频…"/><button class="vs-qa-send" title="提问">${ICON.send}</button></div>
+      <div class="vs-actions"><select class="vs-track" hidden></select><div class="vs-tools"><button class="vs-ibtn vs-regen" title="重新生成">${ICON.regen}</button><span class="vs-menu-wrap"><button class="vs-ibtn vs-exp" title="导出">${ICON.download}</button><span class="vs-menu" hidden><button data-kind="md">Markdown 总结</button><button data-kind="srt">SRT 字幕</button></span></span><button class="vs-ibtn vs-copy-md" title="复制 Markdown（可粘贴到 Obsidian / Notion）">${ICON.copy}</button><button class="vs-ibtn vs-share" title="分享">${ICON.share}</button></div></div>`;
     this.shadow.appendChild(p);
     p.querySelector('.vs-close')!.addEventListener('click', () => { p.remove(); this.renderFab(); });
+    p.querySelectorAll<HTMLElement>('.vs-tab').forEach(t =>
+      t.addEventListener('click', () => this.switchTab(t.dataset.tab as Tab)));
     p.querySelector('.vs-regen')!.addEventListener('click', () => void this.summarize(true));
-    p.querySelector('.vs-mindmap')!.addEventListener('click', () => void this.showMindmap());
-    p.querySelector('.vs-exp-md')!.addEventListener('click', () => void this.exportKind('md'));
     p.querySelector('.vs-copy-md')!.addEventListener('click', () => void this.copyMd());
     p.querySelector('.vs-share')!.addEventListener('click', () => void this.share());
-    p.querySelector('.vs-exp-srt')!.addEventListener('click', () => void this.exportKind('srt'));
     p.querySelector('.vs-settings')!.addEventListener('click', () => {
       browser.runtime.sendMessage({ type: 'OPEN_OPTIONS' }).catch(() => {});
     });
+    // 导出下拉：按钮切换显隐，菜单项触发导出；面板内任意点击收起
+    const menu = p.querySelector<HTMLElement>('.vs-menu')!;
+    p.querySelector('.vs-exp')!.addEventListener('click', e => {
+      e.stopPropagation();
+      menu.hidden = !menu.hidden;
+    });
+    menu.addEventListener('click', e => {
+      e.stopPropagation();
+      const kind = (e.target as HTMLElement).closest<HTMLElement>('[data-kind]')?.dataset.kind;
+      menu.hidden = true;
+      if (kind === 'md' || kind === 'srt') void this.exportKind(kind);
+    });
+    p.addEventListener('click', () => { menu.hidden = true; });
     p.querySelector('.vs-qa-send')!.addEventListener('click', () => void this.ask());
     p.querySelector<HTMLInputElement>('.vs-qa-input')!.addEventListener('keydown', e => {
       // isComposing：中文输入法组词中按 Enter 是上屏候选词，不应触发提交
@@ -161,13 +217,32 @@ export class SummaryPanel {
     return this.shadow.querySelector('.vs-mindmap-view');
   }
 
-  // 总结/导图视图互斥切换；QA 项追加在总结视图内部，切到导图不丢
-  private showView(name: 'summary' | 'mindmap') {
+  private qaView(): HTMLElement | null {
+    return this.shadow.querySelector('.vs-qa-view');
+  }
+
+  private qaList(): HTMLElement | null {
+    return this.shadow.querySelector('.vs-qa-list');
+  }
+
+  // 纯视图切换（无副作用）；导图懒加载由 switchTab 单独触发
+  private setActiveTab(tab: Tab) {
+    this.shadow.querySelectorAll<HTMLElement>('.vs-tab').forEach(t =>
+      t.classList.toggle('active', t.dataset.tab === tab));
     const sv = this.summaryView();
     const mv = this.mindmapView();
-    if (!sv || !mv) return;
-    sv.hidden = name !== 'summary';
-    mv.hidden = name !== 'mindmap';
+    const qv = this.qaView();
+    const qaBar = this.shadow.querySelector<HTMLElement>('.vs-qa');
+    if (sv) sv.hidden = tab !== 'summary';
+    if (mv) mv.hidden = tab !== 'mm';
+    if (qv) qv.hidden = tab !== 'qa';
+    if (qaBar) qaBar.hidden = tab !== 'qa';
+  }
+
+  private switchTab(tab: Tab) {
+    this.setActiveTab(tab);
+    // 导图首次激活才生成——不预加载省一次 LLM 调用；已生成则直接看（后台有 mm: 缓存）
+    if (tab === 'mm' && !this.mmLoaded) void this.showMindmap();
   }
 
   private setBtnDisabled(selector: string, disabled: boolean) {
@@ -186,14 +261,14 @@ export class SummaryPanel {
     if (!sv) return;
     sv.innerHTML = `<p class="vs-err">扩展已更新，请刷新本页面后重试</p><button class="vs-retry">刷新页面</button>`;
     sv.querySelector('.vs-retry')?.addEventListener('click', () => location.reload());
-    this.showView('summary');
+    this.setActiveTab('summary');
   }
 
   private showLoading() {
     const sv = this.summaryView();
     if (!sv) return;
-    sv.innerHTML = '<p>正在生成总结…</p><p class="vs-hint">端侧模型推理可能需要 1-2 分钟，请耐心等待</p>';
-    this.showView('summary');
+    sv.innerHTML = `<div class="vs-skel"><span class="vs-sk" style="width:55%"></span><span class="vs-sk" style="width:88%"></span><span class="vs-sk" style="width:76%"></span><span class="vs-sk" style="width:82%"></span><span class="vs-sk" style="width:40%"></span></div><p class="vs-hint">正在生成总结…端侧模型推理可能需要 1-2 分钟</p>`;
+    this.setActiveTab('summary');
   }
 
   async summarize(regenerate = false) {
@@ -212,8 +287,7 @@ export class SummaryPanel {
       if (!sv) return; // 面板已关闭；inFlight 在 finally 复位，结果直接丢弃
       if (res?.ok) {
         this.state = 'done';
-        // 重渲总结视图同时清空 QA 历史（重新生成语义）。
-        // 标题行：res.title 为服务端权威标题，缺失时退回 payload 的页面标题
+        // 重渲总结视图；标题行：res.title 为服务端权威标题，缺失时退回 payload 的页面标题
         sv.innerHTML = renderSummaryHtml(res.summary, res.title || payload?.title, res.debug);
         sv.querySelectorAll<HTMLElement>('.vs-chapter').forEach(el =>
           el.addEventListener('click', () => this.seek(Number(el.dataset.ts))));
@@ -246,20 +320,18 @@ export class SummaryPanel {
   // 导图请求每次都走后台（后台有 'mm' 前缀缓存，重复点开开销小）
   private async showMindmap() {
     if (this.destroyed) return;
-    // 与 summarize dedupe 同构：在飞时重开面板，恢复 loading 态而非静默无反应
+    // 与 summarize dedupe 同构：在飞时切到导图 tab，恢复 loading 态而非静默无反应
     if (this.mmInFlight) {
       const mv0 = this.mindmapView();
-      if (mv0) mv0.innerHTML = '<p>正在生成思维导图…</p>';
-      this.showView('mindmap');
-      this.setBtnDisabled('.vs-mindmap', true);
+      if (mv0) mv0.innerHTML = '<div class="vs-skel"><span class="vs-sk" style="width:50%"></span><span class="vs-sk" style="width:70%"></span><span class="vs-sk" style="width:60%"></span></div><p class="vs-hint">正在生成思维导图…</p>';
+      this.setActiveTab('mm');
       return;
     }
     const mv = this.mindmapView();
     if (!mv) return;
     this.mmInFlight = true;
-    this.setBtnDisabled('.vs-mindmap', true);
-    mv.innerHTML = '<p>正在生成思维导图…</p>';
-    this.showView('mindmap');
+    mv.innerHTML = '<div class="vs-skel"><span class="vs-sk" style="width:50%"></span><span class="vs-sk" style="width:70%"></span><span class="vs-sk" style="width:60%"></span></div><p class="vs-hint">正在生成思维导图…</p>';
+    this.setActiveTab('mm');
     try {
       const payload = await this.getPayload(this.pickedTrack());
       const res = await browser.runtime.sendMessage({ type: 'MINDMAP', ...payload }) as MindmapResponse | undefined;
@@ -267,42 +339,30 @@ export class SummaryPanel {
       const v = this.mindmapView();
       if (!v) return;
       if (res?.ok) {
-        v.innerHTML = `<a href="#" class="vs-back">← 返回总结</a>${renderMindmapHtml(res.mindmap)}`;
+        this.mmLoaded = true;
+        v.innerHTML = renderMindmapHtml(res.mindmap);
       } else {
-        v.innerHTML = `<a href="#" class="vs-back">← 返回总结</a>
-          <p class="vs-err">${escapeHtml(res?.message ?? '出错了')}</p>
+        v.innerHTML = `<p class="vs-err">${escapeHtml(res?.message ?? '出错了')}</p>
           <button class="vs-retry">重试</button>`;
         v.querySelector('.vs-retry')?.addEventListener('click', () => void this.showMindmap());
       }
-      this.wireBackLink(v);
     } catch (e: any) {
       if (this.destroyed) return;
       if (this.isDeadContext(e)) { this.showContextInvalidated(); return; }
       const v = this.mindmapView();
       if (!v) return;
-      v.innerHTML = `<a href="#" class="vs-back">← 返回总结</a>
-        <p class="vs-err">${escapeHtml(String(e?.message ?? e))}</p>
+      v.innerHTML = `<p class="vs-err">${escapeHtml(String(e?.message ?? e))}</p>
         <button class="vs-retry">重试</button>`;
       v.querySelector('.vs-retry')?.addEventListener('click', () => void this.showMindmap());
-      this.wireBackLink(v);
     } finally {
       this.mmInFlight = false;
-      this.setBtnDisabled('.vs-mindmap', false);
     }
-  }
-
-  private wireBackLink(view: HTMLElement) {
-    view.querySelector('.vs-back')?.addEventListener('click', e => {
-      e.preventDefault();
-      this.showView('summary');
-    });
   }
 
   private async exportKind(kind: 'md' | 'srt') {
     if (this.destroyed || this.expInFlight) return;
     this.expInFlight = true;
-    this.setBtnDisabled('.vs-exp-md', true);
-    this.setBtnDisabled('.vs-exp-srt', true);
+    this.setBtnDisabled('.vs-exp', true);
     try {
       const payload = await this.getPayload(this.pickedTrack());
       const res = await browser.runtime.sendMessage({ type: 'EXPORT', kind, ...payload }) as ExportResponse | undefined;
@@ -318,8 +378,7 @@ export class SummaryPanel {
       this.showNotice(String(e?.message ?? e), () => void this.exportKind(kind));
     } finally {
       this.expInFlight = false;
-      this.setBtnDisabled('.vs-exp-md', false);
-      this.setBtnDisabled('.vs-exp-srt', false);
+      this.setBtnDisabled('.vs-exp', false);
     }
   }
 
@@ -396,7 +455,7 @@ export class SummaryPanel {
     setTimeout(() => URL.revokeObjectURL(url), 10_000);
   }
 
-  // body 顶部 amber 提示：不覆盖总结/导图内容，3s 自动消失；可选重试链接
+  // body 顶部提示：不覆盖总结/导图内容，4s 自动消失；可选重试链接
   private showNotice(msg: string, retry?: () => void) {
     const b = this.body();
     if (!b) return;
@@ -423,17 +482,17 @@ export class SummaryPanel {
     const input = this.shadow.querySelector<HTMLInputElement>('.vs-qa-input');
     const q = input?.value.trim() ?? '';
     if (!q) return;
-    const sv = this.summaryView();
-    if (!sv) return;
+    const list = this.qaList();
+    if (!list) return;
     this.qaInFlight = true;
     this.setBtnDisabled('.vs-qa-send', true);
     if (input) input.value = '';
-    // QA 对追加到总结视图尾部；重新生成会重渲总结视图，历史自然清空
+    // QA 对追加到问答视图列表；该视图独立存在，重新生成总结不再清空问答记录
+    this.qaView()?.querySelector('.vs-qa-empty')?.remove();
     const item = document.createElement('div');
     item.className = 'vs-qa-item';
     item.innerHTML = `<p class="vs-qa-q">${escapeHtml(q)}</p><p class="vs-qa-a">思考中…</p>`;
-    sv.appendChild(item);
-    this.showView('summary'); // 在导图视图提问时切回总结视图，保证反馈可见
+    list.appendChild(item);
     item.scrollIntoView({ block: 'nearest' });
     await this.sendQuestion(q, item);
   }
@@ -448,7 +507,7 @@ export class SummaryPanel {
     try {
       const payload = await this.getPayload(this.pickedTrack());
       const res = await browser.runtime.sendMessage({ type: 'ASK_VIDEO', question: q, ...payload }) as AskResponse | undefined;
-      // item.isConnected：等待期间总结视图被重渲（如重新生成）则结果无处安放，丢弃
+      // item.isConnected：等待期间面板被关/视图被清则结果无处安放，丢弃
       if (this.destroyed || !item.isConnected) return;
       const a = item.querySelector<HTMLElement>('.vs-qa-a');
       if (!a) return;
