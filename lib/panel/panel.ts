@@ -196,11 +196,13 @@ export class SummaryPanel {
       // isComposing：中文输入法组词中按 Enter 是上屏候选词，不应触发提交
       if (e.key === 'Enter' && !e.isComposing) void this.ask();
     });
-    // 字幕搜索：客户端侧过滤已渲染行（toLowerCase 双向转小写，中英通用）
-    p.querySelector<HTMLInputElement>('.vs-cc-search')!.addEventListener('input', e => {
-      const q = (e.target as HTMLInputElement).value.trim().toLowerCase();
+    // 字幕搜索：客户端侧过滤已渲染行（toLowerCase 双向转小写，中英通用）。
+    // 行内 display 而非 hidden 属性——display 类选择器可覆盖 hidden，inline 最稳
+    const ccSearch = p.querySelector<HTMLInputElement>('.vs-cc-search')!;
+    ccSearch.addEventListener('input', () => {
+      const q = ccSearch.value.trim().toLowerCase();
       p.querySelectorAll<HTMLElement>('.vs-cc-row').forEach(r => {
-        r.hidden = !!q && !(r.textContent ?? '').toLowerCase().includes(q);
+        r.style.display = !!q && !(r.textContent ?? '').toLowerCase().includes(q) ? 'none' : '';
       });
     });
     void this.loadTracks();
