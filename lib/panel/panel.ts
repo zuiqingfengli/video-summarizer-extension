@@ -1,6 +1,6 @@
 import { browser } from 'wxt/browser';
-import { renderSummaryHtml, escapeHtml } from './render';
-import type { SummarizeResponse } from '../summarize-service';
+import { renderMindmapHtml, renderSummaryHtml, escapeHtml } from './render';
+import type { AskResponse, ExportResponse, MindmapResponse, SummarizeResponse } from '../summarize-service';
 
 type SettingsResponse = { ok?: boolean; settings?: { panelDefaultOpen?: boolean } };
 
@@ -23,9 +23,23 @@ const CSS = `
 .vs-err{color:#b91c1c}
 .vs-retry{margin-top:8px;padding:5px 12px;border:1px solid #d1d5db;border-radius:6px;background:#fff;cursor:pointer}
 .vs-go-settings{color:#2563eb}
-.vs-actions{padding:8px 14px;border-top:1px solid #eee;display:flex;gap:8px}
-.vs-actions button{flex:1;padding:6px;border:1px solid #d1d5db;border-radius:6px;background:#fff;cursor:pointer}
+.vs-actions{padding:8px 14px;border-top:1px solid #eee;display:flex;flex-wrap:wrap;gap:6px}
+.vs-actions button{flex:1;min-width:56px;padding:5px 4px;border:1px solid #d1d5db;border-radius:6px;background:#fff;cursor:pointer;font-size:12px}
 .vs-actions button:disabled{opacity:.5;cursor:default}
+.vs-qa{display:flex;gap:6px;padding:8px 14px;border-top:1px solid #eee}
+.vs-qa-input{flex:1;min-width:0;padding:6px 8px;border:1px solid #d1d5db;border-radius:6px;font:inherit}
+.vs-qa-send{padding:6px 12px;border:0;border-radius:6px;background:#2563eb;color:#fff;cursor:pointer}
+.vs-qa-send:disabled{opacity:.5;cursor:default}
+.vs-qa-item{margin:10px 0;padding:8px 10px;border-left:3px solid #d1d5db;background:#f9fafb;border-radius:4px}
+.vs-qa-q{margin:0 0 4px;font-weight:600}
+.vs-qa-a{margin:0;white-space:pre-wrap;color:#333}
+.vs-notice{display:flex;justify-content:space-between;align-items:center;gap:8px;background:#fef3c7;color:#92400e;padding:6px 10px;border-radius:6px;margin-bottom:8px;font-size:12px}
+.vs-notice a{color:#92400e;text-decoration:underline;cursor:pointer;white-space:nowrap}
+.vs-back{color:#2563eb;display:inline-block;margin-bottom:8px}
+.vs-mm ul{margin:4px 0 4px 2px;padding-left:16px;border-left:1px solid #e5e7eb}
+.vs-mm li{margin:3px 0}
+.vs-mm summary{cursor:pointer;font-weight:600}
+.vs-mm>details>summary{font-size:14px}
 `;
 
 type State = 'idle' | 'loading' | 'done' | 'error';
@@ -34,7 +48,10 @@ export class SummaryPanel {
   private root: HTMLDivElement;
   private shadow: ShadowRoot;
   private state: State = 'idle';
-  private inFlight = false;
+  private inFlight = false;      // SUMMARIZE 在飞
+  private mmInFlight = false;    // MINDMAP 在飞
+  private expInFlight = false;   // EXPORT 在飞
+  private qaInFlight = false;    // ASK_VIDEO 在飞
   private destroyed = false;
 
   constructor(private getPayload: () => Promise<any>) {
@@ -72,13 +89,21 @@ export class SummaryPanel {
     const p = document.createElement('div');
     p.className = 'vs-panel';
     p.innerHTML = `<div class="vs-head"><span>视频总结</span><button class="vs-close">✕</button></div>
-      <div class="vs-body"></div>
-      <div class="vs-actions"><button class="vs-regen">重新生成</button><button class="vs-settings">设置</button></div>`;
+      <div class="vs-body"><div class="vs-summary-view"></div><div class="vs-mindmap-view" hidden></div></div>
+      <div class="vs-qa"><input class="vs-qa-input" placeholder="问这个视频…"/><button class="vs-qa-send">提问</button></div>
+      <div class="vs-actions"><button class="vs-regen">重新生成</button><button class="vs-mindmap">思维导图</button><button class="vs-exp-md">导出MD</button><button class="vs-exp-srt">导出字幕</button><button class="vs-settings">设置</button></div>`;
     this.shadow.appendChild(p);
     p.querySelector('.vs-close')!.addEventListener('click', () => { p.remove(); this.renderFab(); });
     p.querySelector('.vs-regen')!.addEventListener('click', () => void this.summarize(true));
+    p.querySelector('.vs-mindmap')!.addEventListener('click', () => void this.showMindmap());
+    p.querySelector('.vs-exp-md')!.addEventListener('click', () => void this.exportKind('md'));
+    p.querySelector('.vs-exp-srt')!.addEventListener('click', () => void this.exportKind('srt'));
     p.querySelector('.vs-settings')!.addEventListener('click', () => {
       browser.runtime.sendMessage({ type: 'OPEN_OPTIONS' }).catch(() => {});
+    });
+    p.querySelector('.vs-qa-send')!.addEventListener('click', () => void this.ask());
+    p.querySelector<HTMLInputElement>('.vs-qa-input')!.addEventListener('keydown', e => {
+      if (e.key === 'Enter') void this.ask();
     });
   }
 
@@ -87,63 +112,252 @@ export class SummaryPanel {
     this.root.remove();
   }
 
-  // 请求进行中面板可能被关闭，此时 .vs-body 已不在 shadow 中——调用方必须判空。
+  // 请求进行中面板可能被关闭，此时各元素已不在 shadow 中——调用方必须判空。
   private body(): HTMLElement | null {
     return this.shadow.querySelector('.vs-body');
   }
 
-  private setRegenDisabled(disabled: boolean) {
-    const btn = this.shadow.querySelector<HTMLButtonElement>('.vs-regen');
+  private summaryView(): HTMLElement | null {
+    return this.shadow.querySelector('.vs-summary-view');
+  }
+
+  private mindmapView(): HTMLElement | null {
+    return this.shadow.querySelector('.vs-mindmap-view');
+  }
+
+  // 总结/导图视图互斥切换；QA 项追加在总结视图内部，切到导图不丢
+  private showView(name: 'summary' | 'mindmap') {
+    const sv = this.summaryView();
+    const mv = this.mindmapView();
+    if (!sv || !mv) return;
+    sv.hidden = name !== 'summary';
+    mv.hidden = name !== 'mindmap';
+  }
+
+  private setBtnDisabled(selector: string, disabled: boolean) {
+    const btn = this.shadow.querySelector<HTMLButtonElement>(selector);
     if (btn) btn.disabled = disabled;
   }
 
   private showLoading() {
-    const b = this.body();
-    if (b) b.innerHTML = '<p>正在生成总结…</p><p class="vs-hint">端侧模型推理可能需要 1-2 分钟，请耐心等待</p>';
+    const sv = this.summaryView();
+    if (!sv) return;
+    sv.innerHTML = '<p>正在生成总结…</p><p class="vs-hint">端侧模型推理可能需要 1-2 分钟，请耐心等待</p>';
+    this.showView('summary');
   }
 
   async summarize(regenerate = false) {
     if (this.destroyed) return;
     // 防并发：请求进行中不重复发起（避免重复付费调用）；重开的面板仅恢复 loading 态
-    if (this.inFlight) { this.showLoading(); this.setRegenDisabled(true); return; }
+    if (this.inFlight) { this.showLoading(); this.setBtnDisabled('.vs-regen', true); return; }
     this.inFlight = true;
     this.state = 'loading';
-    this.setRegenDisabled(true);
+    this.setBtnDisabled('.vs-regen', true);
     this.showLoading();
     try {
       const payload = await this.getPayload();
       const res = await browser.runtime.sendMessage({ type: 'SUMMARIZE', regenerate, ...payload }) as SummarizeResponse | undefined;
       if (this.destroyed) return;
-      const b = this.body();
-      if (!b) return; // 面板已关闭；inFlight 在 finally 复位，结果直接丢弃
+      const sv = this.summaryView();
+      if (!sv) return; // 面板已关闭；inFlight 在 finally 复位，结果直接丢弃
       if (res?.ok) {
         this.state = 'done';
-        b.innerHTML = renderSummaryHtml(res.summary);
-        b.querySelectorAll<HTMLElement>('.vs-chapter').forEach(el =>
+        // 重渲总结视图同时清空 QA 历史（重新生成语义）
+        sv.innerHTML = renderSummaryHtml(res.summary);
+        sv.querySelectorAll<HTMLElement>('.vs-chapter').forEach(el =>
           el.addEventListener('click', () => this.seek(Number(el.dataset.ts))));
       } else {
         this.state = 'error';
-        b.innerHTML = `<p class="vs-err">${escapeHtml(res?.message ?? '出错了')}</p>
+        sv.innerHTML = `<p class="vs-err">${escapeHtml(res?.message ?? '出错了')}</p>
           ${res?.code === 'NO_PROVIDER' ? '<p><a href="#" class="vs-go-settings">前往设置 API Key</a></p>' : ''}
           <button class="vs-retry">重试</button>`;
-        b.querySelector('.vs-retry')?.addEventListener('click', () => void this.summarize(regenerate));
-        b.querySelector('.vs-go-settings')?.addEventListener('click', e => {
+        sv.querySelector('.vs-retry')?.addEventListener('click', () => void this.summarize(regenerate));
+        sv.querySelector('.vs-go-settings')?.addEventListener('click', e => {
           e.preventDefault();
           browser.runtime.sendMessage({ type: 'OPEN_OPTIONS' }).catch(() => {});
         });
       }
     } catch (e: any) {
       if (this.destroyed) return;
-      const b = this.body();
-      if (!b) return;
+      const sv = this.summaryView();
+      if (!sv) return;
       this.state = 'error';
-      b.innerHTML = `<p class="vs-err">${escapeHtml(String(e?.message ?? e))}</p>
+      sv.innerHTML = `<p class="vs-err">${escapeHtml(String(e?.message ?? e))}</p>
         <button class="vs-retry">重试</button>`;
-      b.querySelector('.vs-retry')?.addEventListener('click', () => void this.summarize(regenerate));
+      sv.querySelector('.vs-retry')?.addEventListener('click', () => void this.summarize(regenerate));
     } finally {
       this.inFlight = false;
-      this.setRegenDisabled(false);
+      this.setBtnDisabled('.vs-regen', false);
     }
+  }
+
+  // 导图请求每次都走后台（后台有 'mm' 前缀缓存，重复点开开销小）
+  private async showMindmap() {
+    if (this.destroyed || this.mmInFlight) return;
+    const mv = this.mindmapView();
+    if (!mv) return;
+    this.mmInFlight = true;
+    this.setBtnDisabled('.vs-mindmap', true);
+    mv.innerHTML = '<p>正在生成思维导图…</p>';
+    this.showView('mindmap');
+    try {
+      const payload = await this.getPayload();
+      const res = await browser.runtime.sendMessage({ type: 'MINDMAP', ...payload }) as MindmapResponse | undefined;
+      if (this.destroyed) return;
+      const v = this.mindmapView();
+      if (!v) return;
+      if (res?.ok) {
+        v.innerHTML = `<a href="#" class="vs-back">← 返回总结</a>${renderMindmapHtml(res.mindmap)}`;
+      } else {
+        v.innerHTML = `<a href="#" class="vs-back">← 返回总结</a>
+          <p class="vs-err">${escapeHtml(res?.message ?? '出错了')}</p>
+          <button class="vs-retry">重试</button>`;
+        v.querySelector('.vs-retry')?.addEventListener('click', () => void this.showMindmap());
+      }
+      this.wireBackLink(v);
+    } catch (e: any) {
+      if (this.destroyed) return;
+      const v = this.mindmapView();
+      if (!v) return;
+      v.innerHTML = `<a href="#" class="vs-back">← 返回总结</a>
+        <p class="vs-err">${escapeHtml(String(e?.message ?? e))}</p>
+        <button class="vs-retry">重试</button>`;
+      v.querySelector('.vs-retry')?.addEventListener('click', () => void this.showMindmap());
+      this.wireBackLink(v);
+    } finally {
+      this.mmInFlight = false;
+      this.setBtnDisabled('.vs-mindmap', false);
+    }
+  }
+
+  private wireBackLink(view: HTMLElement) {
+    view.querySelector('.vs-back')?.addEventListener('click', e => {
+      e.preventDefault();
+      this.showView('summary');
+    });
+  }
+
+  private async exportKind(kind: 'md' | 'srt') {
+    if (this.destroyed || this.expInFlight) return;
+    this.expInFlight = true;
+    this.setBtnDisabled('.vs-exp-md', true);
+    this.setBtnDisabled('.vs-exp-srt', true);
+    try {
+      const payload = await this.getPayload();
+      const res = await browser.runtime.sendMessage({ type: 'EXPORT', kind, ...payload }) as ExportResponse | undefined;
+      if (this.destroyed) return;
+      if (res?.ok) {
+        this.download(res.filename, res.content, kind);
+      } else {
+        this.showNotice(res?.message ?? '导出失败', () => void this.exportKind(kind));
+      }
+    } catch (e: any) {
+      if (this.destroyed) return;
+      this.showNotice(String(e?.message ?? e), () => void this.exportKind(kind));
+    } finally {
+      this.expInFlight = false;
+      this.setBtnDisabled('.vs-exp-md', false);
+      this.setBtnDisabled('.vs-exp-srt', false);
+    }
+  }
+
+  // content script 侧 blob 下载：无需 downloads 权限；a.download + blob: URL 一般不受页面 CSP 限制
+  private download(filename: string, content: string, kind: 'md' | 'srt') {
+    const blob = new Blob([content], { type: kind === 'md' ? 'text/markdown' : 'text/plain' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 10_000);
+  }
+
+  // body 顶部 amber 提示：不覆盖总结/导图内容，3s 自动消失；可选重试链接
+  private showNotice(msg: string, retry?: () => void) {
+    const b = this.body();
+    if (!b) return;
+    b.querySelector('.vs-notice')?.remove();
+    const n = document.createElement('div');
+    n.className = 'vs-notice';
+    const span = document.createElement('span');
+    span.textContent = msg;
+    n.appendChild(span);
+    if (retry) {
+      const a = document.createElement('a');
+      a.href = '#';
+      a.textContent = '重试';
+      a.addEventListener('click', e => { e.preventDefault(); n.remove(); retry(); });
+      n.appendChild(a);
+    }
+    b.prepend(n);
+    setTimeout(() => n.remove(), 3_000);
+  }
+
+  private async ask() {
+    if (this.destroyed || this.qaInFlight) return;
+    const input = this.shadow.querySelector<HTMLInputElement>('.vs-qa-input');
+    const q = input?.value.trim() ?? '';
+    if (!q) return;
+    const sv = this.summaryView();
+    if (!sv) return;
+    this.qaInFlight = true;
+    this.setBtnDisabled('.vs-qa-send', true);
+    if (input) input.value = '';
+    // QA 对追加到总结视图尾部；重新生成会重渲总结视图，历史自然清空
+    const item = document.createElement('div');
+    item.className = 'vs-qa-item';
+    item.innerHTML = `<p class="vs-qa-q">${escapeHtml(q)}</p><p class="vs-qa-a">思考中…</p>`;
+    sv.appendChild(item);
+    this.showView('summary'); // 在导图视图提问时切回总结视图，保证反馈可见
+    item.scrollIntoView({ block: 'nearest' });
+    await this.sendQuestion(q, item);
+  }
+
+  private async sendQuestion(q: string, item: HTMLElement) {
+    try {
+      const payload = await this.getPayload();
+      const res = await browser.runtime.sendMessage({ type: 'ASK_VIDEO', question: q, ...payload }) as AskResponse | undefined;
+      // item.isConnected：等待期间总结视图被重渲（如重新生成）则结果无处安放，丢弃
+      if (this.destroyed || !item.isConnected) return;
+      const a = item.querySelector<HTMLElement>('.vs-qa-a');
+      if (!a) return;
+      if (res?.ok) {
+        a.classList.remove('vs-err');
+        a.textContent = res.answer; // P2 纯文本展示（pre-wrap），不引 markdown 库
+      } else {
+        a.classList.add('vs-err');
+        a.textContent = res?.message ?? '出错了';
+        this.addQaRetry(item, q);
+      }
+    } catch (e: any) {
+      if (this.destroyed || !item.isConnected) return;
+      const a = item.querySelector<HTMLElement>('.vs-qa-a');
+      if (!a) return;
+      a.classList.add('vs-err');
+      a.textContent = String(e?.message ?? e);
+      this.addQaRetry(item, q);
+    } finally {
+      this.qaInFlight = false;
+      this.setBtnDisabled('.vs-qa-send', false);
+    }
+  }
+
+  // QA 失败重试：原位复用同一 QA 项重发，不在视图尾部新增重复条目
+  private addQaRetry(item: HTMLElement, q: string) {
+    if (item.querySelector('.vs-qa-retry')) return;
+    const btn = document.createElement('button');
+    btn.className = 'vs-retry vs-qa-retry';
+    btn.textContent = '重试';
+    btn.addEventListener('click', () => {
+      if (this.destroyed || this.qaInFlight) return;
+      const a = item.querySelector<HTMLElement>('.vs-qa-a');
+      if (a) { a.classList.remove('vs-err'); a.textContent = '思考中…'; }
+      btn.remove();
+      this.qaInFlight = true;
+      this.setBtnDisabled('.vs-qa-send', true);
+      void this.sendQuestion(q, item);
+    });
+    item.appendChild(btn);
   }
 
   private seek(ts: number) {
