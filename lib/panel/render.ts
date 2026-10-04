@@ -11,13 +11,14 @@ export function renderChaptersHtml(chapters: Chapter[]): string {
   ).join('');
 }
 
-export function renderSummaryHtml(s: Summary, title?: string): string {
+export function renderSummaryHtml(s: Summary, title?: string, debug?: string): string {
   const titleHtml = title ? `<p class="vs-title">${escapeHtml(title)}</p>` : '';
-  if (s.rawText) return `${titleHtml}<div class="vs-raw">${escapeHtml(s.rawText)}</div>`;
+  const debugHtml = debug ? `<p class="vs-debug">${escapeHtml(debug)}</p>` : '';
+  if (s.rawText) return `${titleHtml}<div class="vs-raw">${escapeHtml(s.rawText)}</div>${debugHtml}`;
   return `${titleHtml}
     <p class="vs-tldr">${escapeHtml(s.tldr)}</p>
     <ul class="vs-points">${s.keyPoints.map(k => `<li>${escapeHtml(k)}</li>`).join('')}</ul>
-    <div class="vs-chapters">${renderChaptersHtml(s.chapters)}</div>`;
+    <div class="vs-chapters">${renderChaptersHtml(s.chapters)}</div>${debugHtml}`;
 }
 
 // 思维导图：递归嵌套 <ul>，分支用 <details open><summary> 可折叠（默认展开），

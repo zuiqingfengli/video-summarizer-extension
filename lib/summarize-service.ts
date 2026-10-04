@@ -18,7 +18,7 @@ export interface SummarizeRequest extends VideoRef {
   tracks?: CaptionTrack[];   // YouTube: content script 已从页面收集
 }
 export type SummarizeResponse =
-  | { ok: true; summary: Summary; title?: string; fromCache?: boolean }
+  | { ok: true; summary: Summary; title?: string; debug?: string; fromCache?: boolean }
   | { ok: false; code: string; message: string };
 
 export interface Deps {
@@ -68,7 +68,7 @@ export async function handleSummarize(req: SummarizeRequest, deps?: Partial<Deps
     });
     if (!req.regenerate) {
       const hit = await getCached(key, d.storage);
-      if (hit) return { ok: true, summary: hit, title: req.title, fromCache: true };
+      if (hit) return { ok: true, summary: hit, title: req.title, debug: `cache:${key}`, fromCache: true };
     }
     const provider = await d.resolveProvider(settings);
     const transcript = await d.fetchTranscript(req, settings);
@@ -80,7 +80,8 @@ export async function handleSummarize(req: SummarizeRequest, deps?: Partial<Deps
     if (!summary.rawText) await setCached(key, summary, d.storage).catch(() => {});
     // transcript.title 是服务端返回的标题（B站为 player/v2 数据）——若真拿错视频会暴露；
     // 为空时退回请求携带的页面标题
-    return { ok: true, summary, title: transcript.title || req.title };
+    const debug = `req cid=${req.cid ?? 'viewAPI'} p=${req.p ?? 1} | vid=${req.videoId} | ${transcript.trackKind}/${transcript.language ?? '-'} ${transcript.segments.length}段`;
+    return { ok: true, summary, title: transcript.title || req.title, debug };
   } catch (e: any) {
     return errorResult(e);
   }

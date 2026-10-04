@@ -12,6 +12,7 @@ const CSS = `
 .vs-body{flex:1;overflow-y:auto;padding:12px 14px}
 .vs-close{border:0;background:none;cursor:pointer;font-size:16px}
 .vs-title{margin:0 0 8px;font-size:12px;color:#6b7280;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
+.vs-debug{margin:8px 0 0;font-size:11px;color:#9ca3af;font-family:monospace;word-break:break-all}
 .vs-tldr{margin:0 0 10px;font-weight:600}
 .vs-points{margin:0 0 12px;padding-left:18px}
 .vs-points li{margin:3px 0}
@@ -166,7 +167,7 @@ export class SummaryPanel {
         this.state = 'done';
         // 重渲总结视图同时清空 QA 历史（重新生成语义）。
         // 标题行：res.title 为服务端权威标题，缺失时退回 payload 的页面标题
-        sv.innerHTML = renderSummaryHtml(res.summary, res.title || payload?.title);
+        sv.innerHTML = renderSummaryHtml(res.summary, res.title || payload?.title, res.debug);
         sv.querySelectorAll<HTMLElement>('.vs-chapter').forEach(el =>
           el.addEventListener('click', () => this.seek(Number(el.dataset.ts))));
       } else {
