@@ -142,6 +142,20 @@ export class SummaryPanel {
     if (btn) btn.disabled = disabled;
   }
 
+  // 扩展重载后旧 content script 变孤儿，sendMessage 抛 Extension context invalidated——
+  // 技术错误用户看不懂，改为明确引导刷新页面（旧面板 DOM 刷新后自然消失）
+  private isDeadContext(e: any): boolean {
+    return String(e?.message ?? e).includes('Extension context invalidated');
+  }
+
+  private showContextInvalidated() {
+    const sv = this.summaryView();
+    if (!sv) return;
+    sv.innerHTML = `<p class="vs-err">扩展已更新，请刷新本页面后重试</p><button class="vs-retry">刷新页面</button>`;
+    sv.querySelector('.vs-retry')?.addEventListener('click', () => location.reload());
+    this.showView('summary');
+  }
+
   private showLoading() {
     const sv = this.summaryView();
     if (!sv) return;
@@ -183,6 +197,7 @@ export class SummaryPanel {
       }
     } catch (e: any) {
       if (this.destroyed) return;
+      if (this.isDeadContext(e)) { this.showContextInvalidated(); return; }
       const sv = this.summaryView();
       if (!sv) return;
       this.state = 'error';
@@ -229,6 +244,7 @@ export class SummaryPanel {
       this.wireBackLink(v);
     } catch (e: any) {
       if (this.destroyed) return;
+      if (this.isDeadContext(e)) { this.showContextInvalidated(); return; }
       const v = this.mindmapView();
       if (!v) return;
       v.innerHTML = `<a href="#" class="vs-back">← 返回总结</a>
@@ -265,6 +281,7 @@ export class SummaryPanel {
       }
     } catch (e: any) {
       if (this.destroyed) return;
+      if (this.isDeadContext(e)) { this.showContextInvalidated(); return; }
       this.showNotice(String(e?.message ?? e), () => void this.exportKind(kind));
     } finally {
       this.expInFlight = false;
@@ -351,6 +368,7 @@ export class SummaryPanel {
       }
     } catch (e: any) {
       if (this.destroyed || !item.isConnected) return;
+      if (this.isDeadContext(e)) { this.showContextInvalidated(); return; }
       const a = item.querySelector<HTMLElement>('.vs-qa-a');
       if (!a) return;
       a.classList.add('vs-err');
