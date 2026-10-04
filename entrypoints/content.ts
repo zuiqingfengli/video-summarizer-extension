@@ -119,17 +119,20 @@ export default defineContentScript({
           let cap = vcap();
           let potUrl: string | undefined;
           if (!cap) {
+            // 仅在字幕明确关闭时借 CC 按钮触发一次字幕加载（'true' 或缺省都不碰，
+            // 避免把用户已开的字幕关掉）；抓完恢复原状，finally 保证恢复点击必达
             const btn = document.querySelector<HTMLButtonElement>('.ytp-subtitles-button');
-            if (btn) {
-              const wasOff = btn.getAttribute('aria-pressed') !== 'true';
-              if (wasOff) btn.click();
+            const clicked = btn?.getAttribute('aria-pressed') === 'false';
+            try {
+              if (clicked) btn!.click();
               const deadline = Date.now() + 4000;
               while (!cap && Date.now() < deadline) {
                 await new Promise(r => setTimeout(r, 300));
                 cap = vcap();
                 potUrl ||= timedtextUrls().pop();
               }
-              if (wasOff && btn.isConnected) btn.click();
+            } finally {
+              if (clicked && btn!.isConnected) btn!.click();
             }
           }
           if (cap) {
