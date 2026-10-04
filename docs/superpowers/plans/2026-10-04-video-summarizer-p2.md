@@ -25,7 +25,7 @@ SW 内存 `Map<key, TranscriptResult>`（key = source:videoId-cid），cap 8 条
 
 ### 3. 思维导图（MINDMAP）
 
-- `{type:'MINDMAP', source, videoId, cid?, tracks?}` → 沿用缓存机制（key 加 `:mm` 后缀）
+- `{type:'MINDMAP', source, videoId, cid?, tracks?}` → 沿用缓存机制（cacheKey 加 `mm:` 前缀）
 - `buildMindmapPrompt(context, lang)` → 输出 `{title, children:[{title, children?}]}` 嵌套树，深度 ≤3，节点 ≤30
 - `parseMindmapJson(raw)` → 容错同 parseSummaryJson（剥 fence、找首个对象、递归校验）；失败走 repair 一次再降级
 - 渲染：`renderMindmapHtml(node)` 递归 `<ul>`，可折叠（`<details>` 原生实现，零 JS）

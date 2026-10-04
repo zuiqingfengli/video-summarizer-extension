@@ -1,6 +1,6 @@
 import { defineBackground } from 'wxt/sandbox';
 import { browser } from 'wxt/browser';
-import { handleAsk, handleMindmap, handleSummarize, type AskRequest, type MindmapRequest, type SummarizeRequest } from '../lib/summarize-service';
+import { handleAsk, handleExport, handleMindmap, handleSummarize, type AskRequest, type ExportRequest, type MindmapRequest, type SummarizeRequest } from '../lib/summarize-service';
 import { getSettings, saveSettings } from '../lib/settings';
 
 export default defineBackground(() => {
@@ -19,6 +19,9 @@ export default defineBackground(() => {
             break;
           case 'MINDMAP':
             sendResponse(await handleMindmap(msg as MindmapRequest));
+            break;
+          case 'EXPORT':
+            sendResponse(await handleExport(msg as ExportRequest));
             break;
           case 'GET_SETTINGS':
             sendResponse({ ok: true, settings: await getSettings() });

@@ -10,6 +10,7 @@ import { summarizeTranscript } from './summarize';
 import { formatSegments } from './summarize/transcript';
 import { buildQaPrompt } from './summarize/qa-prompt';
 import { generateMindmap } from './summarize/mindmap';
+import { buildMarkdown, buildSrt, exportFilename } from './export';
 import { getTranscript, putTranscript, transcriptKey, videoStoreId } from './transcript-store';
 
 export interface SummarizeRequest extends VideoRef {
@@ -160,6 +161,55 @@ export async function handleMindmap(req: MindmapRequest, deps?: Partial<Deps>): 
     // setCached 失败不应把成功结果变成报错
     await setCached(key, mindmap, d.storage).catch(() => {});
     return { ok: true, mindmap };
+  } catch (e: any) {
+    return errorResult(e);
+  }
+}
+
+export interface ExportRequest extends VideoRef {
+  tracks?: CaptionTrack[];
+  kind: 'md' | 'srt';
+}
+export type ExportResponse =
+  | { ok: true; filename: string; content: string }
+  | { ok: false; code: string; message: string };
+
+export async function handleExport(req: ExportRequest, deps?: Partial<Deps>): Promise<ExportResponse> {
+  // 运行期校验：消息来自面板，TS 类型不代表真实 payload
+  if (req?.kind !== 'md' && req?.kind !== 'srt') {
+    return { ok: false, code: 'FETCH_FAILED', message: '未知导出类型' };
+  }
+  const d = buildDeps(deps);
+  try {
+    const settings = await d.getSettings();
+    // transcript 与 handleAsk 同策略：store hit 直接用，miss 回源并写回 store
+    // （导出不调 LLM，省一次 resolveProvider；srt 直接用，md 取 title 兜底）
+    const tkey = transcriptKey(req.source, req.videoId, req.cid);
+    let transcript = getTranscript(tkey);
+    if (!transcript) {
+      transcript = await d.fetchTranscript(req, settings);
+      if (transcript.segments.length) putTranscript(tkey, transcript);
+    }
+    // B站分 P 文件名并入 cid，与缓存键 vid 推导一致
+    const vid = videoStoreId(req.source, req.videoId, req.cid);
+    if (req.kind === 'srt') {
+      if (!transcript.segments.length) throw new VideoSummaryError('NO_CAPTIONS', '字幕内容为空');
+      return { ok: true, filename: exportFilename(vid, 'srt'), content: buildSrt(transcript.segments) };
+    }
+    // md：P2 简化——只导出已生成的总结，不现场调 LLM。
+    // 缓存键推导与 handleSummarize 完全相同（sum: 前缀 + vid + providerKeyHint），命中才导出
+    const hint = providerKeyHint(settings);
+    const key = cacheKey({
+      source: req.source, videoId: vid,
+      provider: hint.provider, model: hint.model, lang: settings.summaryLanguage,
+    });
+    const summary = await getCached(key, d.storage);
+    if (!summary) return { ok: false, code: 'FETCH_FAILED', message: '请先生成总结' };
+    const url = req.source === 'youtube'
+      ? `https://www.youtube.com/watch?v=${req.videoId}`
+      : `https://www.bilibili.com/video/${req.videoId}`;
+    const title = req.title || transcript.title || req.videoId;
+    return { ok: true, filename: exportFilename(vid, 'md'), content: buildMarkdown(summary, { title, url }) };
   } catch (e: any) {
     return errorResult(e);
   }
