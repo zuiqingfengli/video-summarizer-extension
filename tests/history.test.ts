@@ -66,6 +66,16 @@ describe('listHistory', () => {
     expect(list).toHaveLength(1);
     expect(list[0].vid).toBe('ok');
   });
+
+  it('qa: 问答历史键不计入总结历史', async () => {
+    const s = await seed({
+      'qa:youtube:v1': { entries: [{ q: 'a', a: 'b', t: NOW }] },
+      'sum:youtube:v1:byok:m:zh': { _cachedAt: NOW },
+    });
+    const list = await listHistory(s as any);
+    expect(list).toHaveLength(1);
+    expect(list[0].kind).toBe('sum');
+  });
 });
 
 describe('deleteHistoryEntry', () => {

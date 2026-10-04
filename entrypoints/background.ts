@@ -1,6 +1,6 @@
 import { defineBackground } from 'wxt/sandbox';
 import { browser } from 'wxt/browser';
-import { handleAsk, handleExport, handleMindmap, handleShare, handleSummarize, type AskRequest, type ExportRequest, type MindmapRequest, type ShareRequest, type SummarizeRequest } from '../lib/summarize-service';
+import { handleAsk, handleExport, handleGetQaHistory, handleGetTranscript, handleMindmap, handleShare, handleSummarize, type AskRequest, type ExportRequest, type MindmapRequest, type ShareRequest, type SummarizeRequest } from '../lib/summarize-service';
 import { getSettings, saveSettings } from '../lib/settings';
 
 export default defineBackground(() => {
@@ -16,6 +16,12 @@ export default defineBackground(() => {
             break;
           case 'ASK_VIDEO':
             sendResponse(await handleAsk(msg as AskRequest));
+            break;
+          case 'GET_QA_HISTORY':
+            sendResponse(await handleGetQaHistory(msg as AskRequest));
+            break;
+          case 'GET_TRANSCRIPT':
+            sendResponse(await handleGetTranscript(msg as SummarizeRequest));
             break;
           case 'MINDMAP':
             sendResponse(await handleMindmap(msg as MindmapRequest));
@@ -34,9 +40,9 @@ export default defineBackground(() => {
             sendResponse({ ok: true });
             break;
           case 'CLEAR_CACHE': {
-            // 只清 sum:/mm: 前缀的缓存键，保留 settings 等非缓存数据
+            // 只清 sum:/mm:/qa: 前缀的缓存键，保留 settings 等非缓存数据
             const all = await browser.storage.local.get(null);
-            const keys = Object.keys(all).filter(k => k.startsWith('sum:') || k.startsWith('mm:'));
+            const keys = Object.keys(all).filter(k => k.startsWith('sum:') || k.startsWith('mm:') || k.startsWith('qa:'));
             if (keys.length) await browser.storage.local.remove(keys);
             sendResponse({ ok: true, cleared: keys.length });
             break;
@@ -57,5 +63,14 @@ export default defineBackground(() => {
       }
     })();
     return true;
+  });
+
+  // Alt+S：转发给当前标签页的 content script 切换面板；
+  // 非视频页没有 content script，sendMessage 抛错静默吞掉
+  browser.commands.onCommand.addListener(async (cmd) => {
+    if (cmd !== 'toggle-panel') return;
+    const [tab] = await browser.tabs.query({ active: true, currentWindow: true });
+    if (!tab?.id) return;
+    try { await browser.tabs.sendMessage(tab.id, { type: 'TOGGLE_PANEL' }); } catch {}
   });
 });

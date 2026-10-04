@@ -25,6 +25,7 @@ export function parseSummaryJson(raw: string): Summary {
       summary: String(c.summary ?? ''),
     }));
   return {
+    verdict: j.verdict ? String(j.verdict) : undefined,
     tldr: String(j.tldr ?? ''),
     keyPoints: (Array.isArray(j.keyPoints) ? j.keyPoints : []).map(String),
     chapters,

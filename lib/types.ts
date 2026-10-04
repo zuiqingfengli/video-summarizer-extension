@@ -11,7 +11,8 @@ export interface TranscriptResult {
   segments: TranscriptSegment[];
 }
 export interface Chapter { ts: number; title: string; summary: string }
-export interface Summary { tldr: string; keyPoints: string[]; chapters: Chapter[]; rawText?: string }
+// verdict：一句话"值不值得看"判定（LLM 可选输出；旧缓存/降级结果可能缺省）
+export interface Summary { verdict?: string; tldr: string; keyPoints: string[]; chapters: Chapter[]; rawText?: string }
 // 缓存条目顺带写入的展示元数据：历史页不再解析键取标题/URL（键里也没有 title）
 // _sv = 缓存模式版本：B站曾因串P/脏cid写错过内容，修复前条目无 _sv，命中即弃
 export interface CacheMeta { _title?: string; _source?: string; _vid?: string; _url?: string; _cachedAt?: number; _sv?: number }
@@ -27,6 +28,7 @@ export type ProviderMode = 'auto' | 'byok' | 'nano';
 export interface Settings {
   providerMode: ProviderMode; endpoint: string; apiKey: string; model: string;
   summaryLanguage: 'zh' | 'en'; panelDefaultOpen: boolean;
+  autoSummarize: boolean; // 打开视频页后台预生成总结（不开面板，点开即缓存命中）
 }
 export interface KVStore {
   get(key: string | string[] | null): Promise<Record<string, any>>;

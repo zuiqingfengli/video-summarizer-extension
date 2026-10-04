@@ -9,6 +9,9 @@ describe('prompts', () => {
     expect(p.user).toContain('[0:01] hello');
     expect(p.system + p.user).toMatch(/中文/);
   });
+  it('final prompt asks for verdict field', () => {
+    expect(buildFinalPrompt('x', 'zh').system).toContain('verdict');
+  });
   it('english language request', () => {
     expect(buildFinalPrompt('x', 'en').system).toMatch(/English/);
   });

@@ -93,6 +93,12 @@ describe('buildMarkdown', () => {
     const md = buildMarkdown({ tldr: 't', keyPoints: [], chapters: [{ ts: 3725, title: 'c', summary: 's' }] }, { title: 'V' });
     expect(md).toContain('- [1:02:05] c — s');
   });
+  it('verdict renders as quote line; absent verdict adds nothing', () => {
+    const withV = buildMarkdown({ ...sum, verdict: '值得看：干货足' }, { title: 'V' });
+    expect(withV).toContain('> 值得看：干货足');
+    const without = buildMarkdown(sum, { title: 'V' });
+    expect(without).not.toContain('> 值得看');
+  });
 });
 
 describe('exportFilename', () => {

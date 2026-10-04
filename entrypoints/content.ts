@@ -144,6 +144,11 @@ export default defineContentScript({
       panel = videoId ? new SummaryPanel(getPayload, getTracks) : null;
     };
 
+    // Alt+S 快捷键（SW commands.onCommand 转发）；非视频页 panel 为 null 无操作
+    browser.runtime.onMessage.addListener((msg: any) => {
+      if (msg?.type === 'TOGGLE_PANEL') panel?.toggle();
+    });
+
     // SPA 导航：YouTube 有 yt-navigate-finish；B站无可靠事件，用轮询兜底
     window.addEventListener('yt-navigate-finish', check);
     if (!isYoutube) setInterval(check, 1500);

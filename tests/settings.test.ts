@@ -25,6 +25,14 @@ describe('settings', () => {
     await saveSettings({ ...DEFAULT_SETTINGS, apiKey: 'k1' }, st);
     expect((await getSettings(st)).apiKey).toBe('k1');
   });
+  it('autoSummarize 默认关闭，旧配置存储可合并开启', async () => {
+    expect(DEFAULT_SETTINGS.autoSummarize).toBe(false);
+    const st = fakeStorage() as any;
+    await st.set({ settings: { autoSummarize: true } }); // 旧版本部分字段合并
+    expect((await getSettings(st)).autoSummarize).toBe(true);
+    await saveSettings({ ...DEFAULT_SETTINGS, autoSummarize: true }, st);
+    expect((await getSettings(st)).autoSummarize).toBe(true);
+  });
 });
 
 describe('endpointOrigin', () => {

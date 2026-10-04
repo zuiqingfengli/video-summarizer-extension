@@ -81,7 +81,7 @@ describe('handleShare', () => {
   };
   const deps = (storage: any) => ({
     fetchTranscript: vi.fn(async () => tr),
-    getSettings: async () => ({ providerMode: 'auto' as const, endpoint: '', apiKey: '', model: '', summaryLanguage: 'zh' as const, panelDefaultOpen: false }),
+    getSettings: async () => ({ providerMode: 'auto' as const, endpoint: '', apiKey: '', model: '', summaryLanguage: 'zh' as const, panelDefaultOpen: false, autoSummarize: false }),
     resolveProvider: async () => okProvider,
     storage,
   });

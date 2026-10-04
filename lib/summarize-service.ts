@@ -1,5 +1,5 @@
 import { browser } from 'wxt/browser';
-import type { CacheMeta, MindmapNode, Settings, Summary, TranscriptResult, VideoRef } from './types';
+import type { CacheMeta, KVStore, MindmapNode, Settings, Summary, TranscriptResult, TranscriptSegment, VideoRef } from './types';
 import { VideoSummaryError } from './types';
 import { getSettings } from './settings';
 import { cacheKey, getCached, setCached } from './cache';
@@ -159,7 +159,70 @@ export async function handleAsk(req: AskRequest, deps?: Partial<Deps>): Promise<
     }
     const provider = await d.resolveProvider(settings);
     const answer = await provider.complete(buildQaPrompt(context, req.question, settings.summaryLanguage));
+    // QA 历史持久化（仅成功回答）：面板重开可回放——竞品拿来当卖点，成本一行
+    // 键用 transcriptKey（含 source 前缀），与 sum/mm 命名空间风格一致且跨平台防碰撞
+    appendQaHistory(d.storage, `qa:${transcriptKey(req.source, req.videoId, req.cid, req.p)}`, req.question.trim(), answer);
     return { ok: true, answer };
+  } catch (e: any) {
+    return errorResult(e);
+  }
+}
+
+const QA_HISTORY_MAX = 50; // 单视频问答历史上限，防爆 storage.local 配额
+async function appendQaHistory(storage: KVStore, key: string, q: string, a: string) {
+  try {
+    const rec = (await storage.get(key))?.[key] as { entries?: { q: string; a: string; t: number }[] } | undefined;
+    const entries = Array.isArray(rec?.entries) ? rec!.entries! : [];
+    entries.push({ q, a, t: Date.now() });
+    if (entries.length > QA_HISTORY_MAX) entries.splice(0, entries.length - QA_HISTORY_MAX);
+    await storage.set({ [key]: { entries, _cachedAt: Date.now() } });
+  } catch { /* 历史写入失败不影响问答结果 */ }
+}
+
+export type QaHistoryResponse =
+  | { ok: true; entries: { q: string; a: string }[] }
+  | { ok: false; code: string; message: string };
+
+// 面板问答 tab 首次激活时回放历史
+export async function handleGetQaHistory(req: VideoRef, deps?: Partial<Deps>): Promise<QaHistoryResponse> {
+  const d = buildDeps(deps);
+  try {
+    const key = `qa:${transcriptKey(req.source, req.videoId, req.cid, req.p)}`;
+    const rec = (await d.storage.get(key))?.[key] as { entries?: unknown } | undefined;
+    const entries = Array.isArray(rec?.entries) ? rec.entries : [];
+    return { ok: true, entries: entries.map((e: any) => ({ q: String(e?.q ?? ''), a: String(e?.a ?? '') })).filter((e: any) => e.q || e.a) };
+  } catch (e: any) {
+    return errorResult(e);
+  }
+}
+
+export type TranscriptViewResponse =
+  | { ok: true; segments: TranscriptSegment[]; title: string; trackKind: string; language?: string }
+  | { ok: false; code: string; message: string };
+
+// 面板「字幕」tab 三级获取：store → 请求携带（YouTube 页面侧已抓）→ 回源；
+// 拿到即写回 store，顺带为导图/问答预热
+export async function handleGetTranscript(req: VideoRef, deps?: Partial<Deps>): Promise<TranscriptViewResponse> {
+  const d = buildDeps(deps);
+  try {
+    const settings = await d.getSettings();
+    const tkey = transcriptKey(req.source, req.videoId, req.cid, req.p);
+    let t = getTranscript(tkey);
+    if (!t) {
+      if (req.segments?.length) {
+        t = {
+          videoId: req.videoId, title: req.title ?? '',
+          trackKind: req.trackKind ?? 'auto', language: req.language,
+          segments: req.segments,
+        };
+        putTranscript(tkey, t);
+      } else {
+        t = await d.fetchTranscript(req, settings);
+        if (t.segments.length) putTranscript(tkey, t);
+      }
+    }
+    if (!t.segments.length) throw new VideoSummaryError('NO_CAPTIONS', '字幕内容为空');
+    return { ok: true, segments: t.segments, title: t.title || req.title || '', trackKind: t.trackKind, language: t.language };
   } catch (e: any) {
     return errorResult(e);
   }

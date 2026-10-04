@@ -6,8 +6,9 @@ export default defineConfig({
     define: { __BUILD_TS__: JSON.stringify(new Date().toISOString().slice(0, 16)) },
   }),
   manifest: {
-    name: '视频总结',
-    description: '一键生成视频结构化总结：要点 + 时间戳章节',
+    default_locale: 'zh_CN',
+    name: '__MSG_extName__',
+    description: '__MSG_extDesc__',
     permissions: ['storage', 'offscreen'],
     host_permissions: [
       '*://*.youtube.com/*',
@@ -17,5 +18,11 @@ export default defineConfig({
       '*://api.telegra.ph/*',
     ],
     optional_host_permissions: ['*://*/*'],
+    commands: {
+      'toggle-panel': {
+        suggested_key: { default: 'Alt+S' },
+        description: '__MSG_cmdTogglePanel__',
+      },
+    },
   },
 });

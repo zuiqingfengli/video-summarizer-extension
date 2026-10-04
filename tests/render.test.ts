@@ -18,6 +18,15 @@ describe('render', () => {
     expect(renderSummaryHtml(s)).toContain('&lt;b&gt;');
     expect(renderSummaryHtml(s)).not.toContain('<b>x</b>');
   });
+  it('verdict renders chip and escapes html', () => {
+    const html = renderSummaryHtml({ ...s, verdict: '值得看：<b>x</b>' });
+    expect(html).toContain('vs-verdict');
+    expect(html).toContain('&lt;b&gt;');
+    expect(html).not.toContain('值得看：<b>x</b>');
+  });
+  it('no verdict → no chip', () => {
+    expect(renderSummaryHtml(s)).not.toContain('vs-verdict');
+  });
   it('chapters render data-ts and formatted time', () => {
     const html = renderChaptersHtml(s.chapters);
     expect(html).toContain('data-ts="83"');

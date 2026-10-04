@@ -2,7 +2,8 @@ import type { Prompt } from '../types';
 import type { TranscriptChunk } from './transcript';
 
 const SCHEMA = `严格只输出 JSON（不要 markdown 代码块），结构：
-{"tldr":"一句话总结","keyPoints":["要点"],"chapters":[{"ts":123,"title":"章节标题","summary":"该章节要点"}]}
+{"verdict":"一句话观看判定","tldr":"一句话总结","keyPoints":["要点"],"chapters":[{"ts":123,"title":"章节标题","summary":"该章节要点"}]}
+verdict 用「值得看：…」「选择性看：…」「可跳过：…」三种之一开头，后跟≤20字理由（依据信息密度/观点新颖度/是否水时长）。
 chapters.ts 必须是字幕中出现的时间点，用秒数表示（例如字幕行 [1:23] 对应 ts:83，[1:02:03] 对应 ts:3723）。`;
 
 const LANG = { zh: '请用中文输出所有文本。', en: 'Write all output in English.' };

@@ -33,6 +33,7 @@ export function buildMarkdown(s: Summary, meta: { title: string; url?: string })
     lines.push(s.rawText, '');
     return lines.join('\n');
   }
+  if (s.verdict) lines.push(`> ${s.verdict}`, '');
   lines.push('## 概述', '', s.tldr, '');
   if (s.keyPoints.length) {
     lines.push('## 要点', '', ...s.keyPoints.map(k => `- ${k}`), '');

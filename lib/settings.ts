@@ -8,6 +8,7 @@ export const DEFAULT_SETTINGS: Settings = Object.freeze({
   model: 'deepseek-chat',
   summaryLanguage: 'zh',
   panelDefaultOpen: false,
+  autoSummarize: false,
 });
 const KEY = 'settings';
 
@@ -25,6 +26,7 @@ export async function saveSettings(s: Settings, storage: KVStore = browser.stora
     model: typeof s?.model === 'string' ? s.model : '',
     summaryLanguage: s?.summaryLanguage === 'en' ? 'en' : 'zh',
     panelDefaultOpen: !!s?.panelDefaultOpen,
+    autoSummarize: !!s?.autoSummarize,
   };
   await storage.set({ [KEY]: clean });
 }

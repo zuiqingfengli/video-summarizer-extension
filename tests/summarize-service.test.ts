@@ -1,5 +1,6 @@
-import { describe, it, expect, vi, afterEach } from 'vitest';
-import { handleSummarize, defaultFetchTranscript } from '../lib/summarize-service';
+import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
+import { handleSummarize, defaultFetchTranscript, handleAsk, handleGetTranscript, handleGetQaHistory } from '../lib/summarize-service';
+import { putTranscript, transcriptKey, _clearTranscriptStore } from '../lib/transcript-store';
 import { fakeStorage } from './fakes';
 import type { LLMProvider, TranscriptResult } from '../lib/types';
 
@@ -174,5 +175,124 @@ describe('defaultFetchTranscript', () => {
     const t = await defaultFetchTranscript({ source: 'bilibili', videoId: 'BV9', p: 2 }, settings);
     expect(t.segments).toHaveLength(1);
     expect(urls[0]).toContain('/web-interface/view?bvid=BV9');
+  });
+});
+
+describe('handleGetTranscript（字幕 tab）', () => {
+  beforeEach(() => _clearTranscriptStore());
+
+  it('store 命中：不回源直接返回', async () => {
+    const d = deps();
+    putTranscript(transcriptKey('youtube', 'v1', undefined, undefined), tr);
+    const r = await handleGetTranscript({ source: 'youtube', videoId: 'v1' }, d);
+    expect(r.ok).toBe(true);
+    if (r.ok) expect(r.segments[0].text).toBe('hello');
+    expect(d.fetchTranscript).not.toHaveBeenCalled();
+  });
+
+  it('store 未命中：回源并写回 store，二次调用不再回源', async () => {
+    const d = deps();
+    const r = await handleGetTranscript({ source: 'youtube', videoId: 'v1' }, d);
+    expect(r.ok).toBe(true);
+    expect(d.fetchTranscript).toHaveBeenCalledTimes(1);
+    await handleGetTranscript({ source: 'youtube', videoId: 'v1' }, d);
+    expect(d.fetchTranscript).toHaveBeenCalledTimes(1);
+  });
+
+  it('请求携带页面侧字幕时免回源（YouTube content script 路径）', async () => {
+    const d = deps();
+    const r = await handleGetTranscript({ source: 'youtube', videoId: 'v1', segments: tr.segments }, d);
+    expect(r.ok).toBe(true);
+    expect(d.fetchTranscript).not.toHaveBeenCalled();
+  });
+
+  it('分P身份隔离：不同 cid 各自回源', async () => {
+    const d = deps();
+    await handleGetTranscript({ source: 'bilibili', videoId: 'BV1', cid: 100, p: 1 }, d);
+    await handleGetTranscript({ source: 'bilibili', videoId: 'BV1', cid: 200, p: 2 }, d);
+    expect(d.fetchTranscript).toHaveBeenCalledTimes(2);
+  });
+
+  it('回源失败 → ok:false 错误码映射', async () => {
+    const d = deps({ fetchTranscript: async () => { const e = new Error('x'); (e as any).code = 'NO_CAPTIONS'; throw e; } });
+    const r = await handleGetTranscript({ source: 'youtube', videoId: 'v1' }, d);
+    expect(r).toMatchObject({ ok: false, code: 'NO_CAPTIONS' });
+  });
+});
+
+describe('问答历史持久化', () => {
+  beforeEach(() => _clearTranscriptStore());
+
+  const askDeps = (storage: any, over: any = {}) => deps({
+    storage,
+    resolveProvider: async () => ({ id: 'byok', isAvailable: async () => true, complete: async () => '这是回答' }),
+    ...over,
+  });
+
+  it('回答成功后写入 qa:{vid}，GET_QA_HISTORY 可回放', async () => {
+    const storage = fakeStorage();
+    const d = askDeps(storage);
+    const r = await handleAsk({ source: 'youtube', videoId: 'v1', question: '讲了什么？' }, d);
+    expect(r.ok).toBe(true);
+    const rec = (await storage.get('qa:youtube:v1'))['qa:youtube:v1'];
+    expect(rec.entries).toHaveLength(1);
+    expect(rec.entries[0].q).toBe('讲了什么？');
+    expect(rec.entries[0].a).toBe('这是回答');
+    const h = await handleGetQaHistory({ source: 'youtube', videoId: 'v1' }, d);
+    expect(h.ok).toBe(true);
+    if (h.ok) {
+      expect(h.entries).toHaveLength(1);
+      expect(h.entries[0].q).toBe('讲了什么？');
+    }
+  });
+
+  it('多次提问按序追加', async () => {
+    const storage = fakeStorage();
+    const d = askDeps(storage);
+    await handleAsk({ source: 'youtube', videoId: 'v1', question: 'q1' }, d);
+    await handleAsk({ source: 'youtube', videoId: 'v1', question: 'q2' }, d);
+    const h = await handleGetQaHistory({ source: 'youtube', videoId: 'v1' }, d);
+    if (h.ok) expect(h.entries.map(e => e.q)).toEqual(['q1', 'q2']);
+  });
+
+  it('分P问答历史按 cid 隔离', async () => {
+    const storage = fakeStorage();
+    const d = askDeps(storage);
+    await handleAsk({ source: 'bilibili', videoId: 'BV1', cid: 100, p: 1, question: 'p1问题' }, d);
+    const h = await handleGetQaHistory({ source: 'bilibili', videoId: 'BV1', cid: 200, p: 2 }, d);
+    if (h.ok) expect(h.entries).toHaveLength(0);
+  });
+
+  it('失败回答不写历史', async () => {
+    const storage = fakeStorage();
+    const d = askDeps(storage, { resolveProvider: async () => { throw new Error('down'); } });
+    const r = await handleAsk({ source: 'youtube', videoId: 'v1', question: 'q' }, d);
+    expect(r.ok).toBe(false);
+    expect((await storage.get('qa:youtube:v1'))['qa:youtube:v1']).toBeUndefined();
+  });
+
+  it('空问题直接拒绝且不写历史', async () => {
+    const storage = fakeStorage();
+    const d = askDeps(storage);
+    const r = await handleAsk({ source: 'youtube', videoId: 'v1', question: '  ' }, d);
+    expect(r.ok).toBe(false);
+    expect((await storage.get('qa:youtube:v1'))['qa:youtube:v1']).toBeUndefined();
+  });
+});
+
+describe('verdict 透传', () => {
+  it('verdict 字段进入 summary 并随缓存持久化', async () => {
+    const vp: LLMProvider = {
+      id: 'byok', isAvailable: async () => true,
+      complete: async () => JSON.stringify({ verdict: '值得看：信息密度高', tldr: 'T', keyPoints: [], chapters: [] }),
+    };
+    const storage = fakeStorage();
+    const d = deps({ resolveProvider: async () => vp, storage });
+    const r = await handleSummarize({ source: 'youtube', videoId: 'v1' }, d);
+    expect(r.ok).toBe(true);
+    if (r.ok) expect(r.summary.verdict).toBe('值得看：信息密度高');
+    // 测试配置下 hint=nano:nano——verdict 随总结缓存，二次打开（历史页/分享）仍可见
+    const entry = (await storage.get('sum:youtube:v1:nano:nano:zh'))['sum:youtube:v1:nano:nano:zh'];
+    expect(entry.verdict).toBe('值得看：信息密度高');
   });
 });

@@ -36,6 +36,16 @@ describe('parseSummaryJson', () => {
     expect(() => parseSummaryJson('not json')).toThrow();
     expect(() => parseSummaryJson('前面废话，没有对象')).toThrow();
   });
+  it('parses optional verdict field', () => {
+    const s = parseSummaryJson(JSON.stringify({ verdict: '值得看：信息密度高', tldr: 'T', keyPoints: [], chapters: [] }));
+    expect(s.verdict).toBe('值得看：信息密度高');
+  });
+  it('missing verdict → undefined（旧格式输出兼容）', () => {
+    expect(parseSummaryJson(valid).verdict).toBeUndefined();
+  });
+  it('non-string verdict coerced to string', () => {
+    expect(parseSummaryJson('{"verdict":123,"tldr":"T","keyPoints":[],"chapters":[]}').verdict).toBe('123');
+  });
 });
 
 describe('snapChapters', () => {

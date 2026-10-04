@@ -15,7 +15,8 @@ export function renderSummaryHtml(s: Summary, title?: string, debug?: string): s
   const titleHtml = title ? `<p class="vs-title">${escapeHtml(title)}</p>` : '';
   const debugHtml = debug ? `<p class="vs-debug">${escapeHtml(debug)}</p>` : '';
   if (s.rawText) return `${titleHtml}<div class="vs-raw">${escapeHtml(s.rawText)}</div>${debugHtml}`;
-  return `${titleHtml}
+  const verdictHtml = s.verdict ? `<p class="vs-verdict">${escapeHtml(s.verdict)}</p>` : '';
+  return `${titleHtml}${verdictHtml}
     <p class="vs-tldr">${escapeHtml(s.tldr)}</p>
     <ul class="vs-points">${s.keyPoints.map(k => `<li>${escapeHtml(k)}</li>`).join('')}</ul>
     <div class="vs-chapters">${renderChaptersHtml(s.chapters)}</div>${debugHtml}`;

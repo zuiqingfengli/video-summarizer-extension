@@ -8,6 +8,7 @@
     "build": "wxt build",
     "zip": "wxt zip",
     "test": "vitest run",
+    "release": "node scripts/release.mjs",
     "postinstall": "wxt prepare"
   },
   "devDependencies": {

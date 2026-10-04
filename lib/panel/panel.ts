@@ -1,9 +1,12 @@
 import { browser } from 'wxt/browser';
 import { renderMindmapHtml, renderSummaryHtml, escapeHtml } from './render';
-import type { AskResponse, ExportResponse, MindmapResponse, ShareResponse, SummarizeResponse } from '../summarize-service';
+import { errText, t } from '../i18n';
+import type { AskResponse, ExportResponse, MindmapResponse, QaHistoryResponse, ShareResponse, SummarizeResponse, TranscriptViewResponse } from '../summarize-service';
 import type { CaptionTrack } from '../extractors/youtube';
+import type { TranscriptSegment } from '../types';
+import { fmtTs } from '../summarize/transcript';
 
-type SettingsResponse = { ok?: boolean; settings?: { panelDefaultOpen?: boolean } };
+type SettingsResponse = { ok?: boolean; settings?: { panelDefaultOpen?: boolean; autoSummarize?: boolean } };
 
 // 设计基调：Kimi 式极简黑白——单强调色 #2563eb，其余全灰阶；
 // 暗色经 CSS 变量 + prefers-color-scheme 跟随系统（YouTube/B站深色页不刺眼）。
@@ -31,6 +34,7 @@ const CSS = `
 .vs-summary-view,.vs-mindmap-view,.vs-qa-view{animation:vs-fade .15s ease}
 @keyframes vs-fade{from{opacity:0}to{opacity:1}}
 .vs-title{margin:0 0 8px;font-size:12px;color:var(--muted);overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
+.vs-verdict{display:inline-block;margin:0 0 10px;padding:3px 10px;background:var(--chipbg);color:var(--accent);border-radius:7px;font-weight:600;font-size:12px}
 .vs-debug{margin:8px 0 0;font-size:11px;color:var(--muted);font-family:monospace;word-break:break-all;opacity:.7}
 .vs-tldr{margin:0 0 10px;font-weight:600}
 .vs-points{margin:0 0 12px;padding-left:18px}
@@ -66,6 +70,11 @@ const CSS = `
 .vs-qa-q{margin:0 0 6px;font-weight:600}
 .vs-qa-a{margin:0;white-space:pre-wrap;color:var(--fg)}
 .vs-qa-empty{color:var(--muted);font-size:12px;margin:6px 0 0}
+.vs-cc-search{position:sticky;top:-14px;z-index:2;width:100%;padding:7px 10px;margin-bottom:6px;border:1px solid var(--border);border-radius:8px;background:var(--bg);color:var(--fg);font:inherit;font-size:12px}
+.vs-cc-search:focus{outline:none;border-color:var(--accent)}
+.vs-cc-row{display:flex;gap:8px;width:100%;text-align:left;border:0;border-radius:8px;background:none;padding:5px 6px;cursor:pointer;font:inherit;color:var(--fg);transition:background .15s}
+.vs-cc-row:hover{background:var(--hover)}
+.vs-cc-text{flex:1;min-width:0}
 .vs-notice{display:flex;justify-content:space-between;align-items:center;gap:8px;background:var(--notice-bg);color:var(--notice-fg);padding:7px 10px;border-radius:8px;margin-bottom:10px;font-size:12px}
 .vs-notice a{color:var(--notice-fg);text-decoration:underline;cursor:pointer;white-space:nowrap}
 .vs-mm ul{margin:4px 0 4px 2px;padding-left:16px;border-left:1px solid var(--border)}
@@ -86,7 +95,7 @@ const ICON = {
   send: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 13.5V3.5m0 0L4 7.5m4-4l4 4"/></svg>',
 };
 
-type Tab = 'summary' | 'mm' | 'qa';
+type Tab = 'summary' | 'mm' | 'cc' | 'qa';
 type State = 'idle' | 'loading' | 'done' | 'error';
 
 export class SummaryPanel {
@@ -100,6 +109,9 @@ export class SummaryPanel {
   private destroyed = false;
   private tracks: CaptionTrack[] = [];
   private mmLoaded = false;      // 导图已生成过——tab 重复切换不重发请求
+  private ccLoaded = false;      // 字幕已加载过
+  private ccInFlight = false;
+  private qaLoaded = false;      // 问答历史已回放过
 
   constructor(
     private getPayload: (pickedTrack?: CaptionTrack) => Promise<any>,
@@ -122,20 +134,21 @@ export class SummaryPanel {
     this.root.style.display = document.fullscreenElement ? 'none' : '';
   };
 
-  // panelDefaultOpen 设置：自动展开并总结。best-effort——读设置失败不阻塞 FAB 手动路径。
+  // panelDefaultOpen：自动展开并总结；autoSummarize：不展开但后台预生成
+  // （点开即缓存命中，"秒开"感知）。best-effort——读设置失败不阻塞 FAB 手动路径。
   private async maybeAutoOpen() {
     try {
       const res = await browser.runtime.sendMessage({ type: 'GET_SETTINGS' }) as SettingsResponse;
-      if (this.destroyed || !res?.settings?.panelDefaultOpen) return;
-      this.open();
-      void this.summarize();
+      if (this.destroyed) return;
+      if (res?.settings?.panelDefaultOpen) { this.open(); void this.summarize(); }
+      else if (res?.settings?.autoSummarize) void this.summarize();
     } catch { /* 忽略：保持 FAB 手动入口可用 */ }
   }
 
   private renderFab() {
     const btn = document.createElement('button');
     btn.className = 'vs-fab';
-    btn.title = 'AI 总结';
+    btn.title = t('fabTitle');
     btn.innerHTML = ICON.doc;
     btn.onclick = () => { this.open(); void this.summarize(); };
     this.shadow.appendChild(btn);
@@ -147,13 +160,13 @@ export class SummaryPanel {
     this.shadow.querySelector('.vs-fab')?.remove();
     const p = document.createElement('div');
     p.className = 'vs-panel';
-    p.innerHTML = `<div class="vs-head"><span>视频总结</span><span class="vs-head-btns"><button class="vs-ibtn vs-settings" title="设置">${ICON.gear}</button><button class="vs-ibtn vs-close" title="关闭">${ICON.close}</button></span></div>
-      <div class="vs-tabs"><button class="vs-tab active" data-tab="summary">总结</button><button class="vs-tab" data-tab="mm">导图</button><button class="vs-tab" data-tab="qa">问答</button></div>
-      <div class="vs-body"><div class="vs-summary-view"></div><div class="vs-mindmap-view" hidden></div><div class="vs-qa-view" hidden><div class="vs-qa-list"></div><p class="vs-qa-empty">对这个视频提问，AI 会基于字幕内容回答</p></div></div>
-      <div class="vs-qa" hidden><input class="vs-qa-input" placeholder="问这个视频…"/><button class="vs-qa-send" title="提问">${ICON.send}</button></div>
-      <div class="vs-actions"><select class="vs-track" hidden></select><div class="vs-tools"><button class="vs-ibtn vs-regen" title="重新生成">${ICON.regen}</button><span class="vs-menu-wrap"><button class="vs-ibtn vs-exp" title="导出">${ICON.download}</button><span class="vs-menu" hidden><button data-kind="md">Markdown 总结</button><button data-kind="srt">SRT 字幕</button></span></span><button class="vs-ibtn vs-copy-md" title="复制 Markdown（可粘贴到 Obsidian / Notion）">${ICON.copy}</button><button class="vs-ibtn vs-share" title="分享">${ICON.share}</button></div></div>`;
+    p.innerHTML = `<div class="vs-head"><span>${t('extName')}</span><span class="vs-head-btns"><button class="vs-ibtn vs-settings" title="${t('btnSettings')}">${ICON.gear}</button><button class="vs-ibtn vs-close" title="${t('btnClose')}">${ICON.close}</button></span></div>
+      <div class="vs-tabs"><button class="vs-tab active" data-tab="summary">${t('tabSummary')}</button><button class="vs-tab" data-tab="mm">${t('tabMm')}</button><button class="vs-tab" data-tab="cc">${t('tabCc')}</button><button class="vs-tab" data-tab="qa">${t('tabQa')}</button></div>
+      <div class="vs-body"><div class="vs-summary-view"></div><div class="vs-mindmap-view" hidden></div><div class="vs-cc-view" hidden><input class="vs-cc-search" placeholder="${t('ccSearchPlaceholder')}"/><div class="vs-cc-list"></div></div><div class="vs-qa-view" hidden><div class="vs-qa-list"></div><p class="vs-qa-empty">${t('qaEmpty')}</p></div></div>
+      <div class="vs-qa" hidden><input class="vs-qa-input" placeholder="${t('qaPlaceholder')}"/><button class="vs-qa-send" title="${t('btnAsk')}">${ICON.send}</button></div>
+      <div class="vs-actions"><select class="vs-track" hidden></select><div class="vs-tools"><button class="vs-ibtn vs-regen" title="${t('btnRegen')}">${ICON.regen}</button><span class="vs-menu-wrap"><button class="vs-ibtn vs-exp" title="${t('btnExport')}">${ICON.download}</button><span class="vs-menu" hidden><button data-kind="md">${t('exportMd')}</button><button data-kind="srt">${t('exportSrt')}</button></span></span><button class="vs-ibtn vs-copy-md" title="${t('btnCopyMd')}">${ICON.copy}</button><button class="vs-ibtn vs-share" title="${t('btnShare')}">${ICON.share}</button></div></div>`;
     this.shadow.appendChild(p);
-    p.querySelector('.vs-close')!.addEventListener('click', () => { p.remove(); this.renderFab(); });
+    p.querySelector('.vs-close')!.addEventListener('click', () => this.close());
     p.querySelectorAll<HTMLElement>('.vs-tab').forEach(t =>
       t.addEventListener('click', () => this.switchTab(t.dataset.tab as Tab)));
     p.querySelector('.vs-regen')!.addEventListener('click', () => void this.summarize(true));
@@ -180,6 +193,13 @@ export class SummaryPanel {
       // isComposing：中文输入法组词中按 Enter 是上屏候选词，不应触发提交
       if (e.key === 'Enter' && !e.isComposing) void this.ask();
     });
+    // 字幕搜索：客户端侧过滤已渲染行（toLowerCase 双向转小写，中英通用）
+    p.querySelector<HTMLInputElement>('.vs-cc-search')!.addEventListener('input', e => {
+      const q = (e.target as HTMLInputElement).value.trim().toLowerCase();
+      p.querySelectorAll<HTMLElement>('.vs-cc-row').forEach(r => {
+        r.hidden = !!q && !(r.textContent ?? '').toLowerCase().includes(q);
+      });
+    });
     void this.loadTracks();
   }
 
@@ -199,10 +219,10 @@ export class SummaryPanel {
       const sel = this.shadow.querySelector<HTMLSelectElement>('.vs-track');
       if (!sel) return;
       this.tracks = tracks;
-      const label = (t: CaptionTrack) =>
-        `${t.languageCode ?? '?'}${t.kind === 'asr' ? '（自动生成）' : ''}${t.name ? ` ${t.name}` : ''}`;
-      sel.innerHTML = `<option value="-1">字幕轨：自动（按总结语言）</option>` +
-        tracks.map((t, i) => `<option value="${i}">${escapeHtml(label(t))}</option>`).join('');
+      const label = (tr: CaptionTrack) =>
+        `${tr.languageCode ?? '?'}${tr.kind === 'asr' ? t('trackAsr') : ''}${tr.name ? ` ${tr.name}` : ''}`;
+      sel.innerHTML = `<option value="-1">${t('trackAuto')}</option>` +
+        tracks.map((tr, i) => `<option value="${i}">${escapeHtml(label(tr))}</option>`).join('');
       sel.hidden = false;
     } catch {}
   }
@@ -211,6 +231,18 @@ export class SummaryPanel {
     this.destroyed = true;
     document.removeEventListener('fullscreenchange', this.onFullscreenChange);
     this.root.remove();
+  }
+
+  // Alt+S 快捷键：开=展开并总结；关=收面板回 FAB
+  toggle() {
+    if (this.destroyed) return;
+    if (this.shadow.querySelector('.vs-panel')) this.close();
+    else { this.open(); void this.summarize(); }
+  }
+
+  private close() {
+    this.shadow.querySelector('.vs-panel')?.remove();
+    this.renderFab();
   }
 
   // 请求进行中面板可能被关闭，此时各元素已不在 shadow 中——调用方必须判空。
@@ -230,6 +262,10 @@ export class SummaryPanel {
     return this.shadow.querySelector('.vs-qa-view');
   }
 
+  private ccView(): HTMLElement | null {
+    return this.shadow.querySelector('.vs-cc-view');
+  }
+
   private qaList(): HTMLElement | null {
     return this.shadow.querySelector('.vs-qa-list');
   }
@@ -240,10 +276,12 @@ export class SummaryPanel {
       t.classList.toggle('active', t.dataset.tab === tab));
     const sv = this.summaryView();
     const mv = this.mindmapView();
+    const cv = this.ccView();
     const qv = this.qaView();
     const qaBar = this.shadow.querySelector<HTMLElement>('.vs-qa');
     if (sv) sv.hidden = tab !== 'summary';
     if (mv) mv.hidden = tab !== 'mm';
+    if (cv) cv.hidden = tab !== 'cc';
     if (qv) qv.hidden = tab !== 'qa';
     if (qaBar) qaBar.hidden = tab !== 'qa';
   }
@@ -252,6 +290,9 @@ export class SummaryPanel {
     this.setActiveTab(tab);
     // 导图首次激活才生成——不预加载省一次 LLM 调用；已生成则直接看（后台有 mm: 缓存）
     if (tab === 'mm' && !this.mmLoaded) void this.showMindmap();
+    // 字幕/问答历史同为首次激活懒加载
+    if (tab === 'cc' && !this.ccLoaded) void this.showTranscript();
+    if (tab === 'qa' && !this.qaLoaded) void this.loadQaHistory();
   }
 
   private setBtnDisabled(selector: string, disabled: boolean) {
@@ -268,7 +309,7 @@ export class SummaryPanel {
   private showContextInvalidated() {
     const sv = this.summaryView();
     if (!sv) return;
-    sv.innerHTML = `<p class="vs-err">扩展已更新，请刷新本页面后重试</p><button class="vs-retry">刷新页面</button>`;
+    sv.innerHTML = `<p class="vs-err">${t('errContextInvalidated')}</p><button class="vs-retry">${t('btnRefresh')}</button>`;
     sv.querySelector('.vs-retry')?.addEventListener('click', () => location.reload());
     this.setActiveTab('summary');
   }
@@ -276,7 +317,7 @@ export class SummaryPanel {
   private showLoading() {
     const sv = this.summaryView();
     if (!sv) return;
-    sv.innerHTML = `<div class="vs-skel"><span class="vs-sk" style="width:55%"></span><span class="vs-sk" style="width:88%"></span><span class="vs-sk" style="width:76%"></span><span class="vs-sk" style="width:82%"></span><span class="vs-sk" style="width:40%"></span></div><p class="vs-hint">正在生成总结…端侧模型推理可能需要 1-2 分钟</p>`;
+    sv.innerHTML = `<div class="vs-skel"><span class="vs-sk" style="width:55%"></span><span class="vs-sk" style="width:88%"></span><span class="vs-sk" style="width:76%"></span><span class="vs-sk" style="width:82%"></span><span class="vs-sk" style="width:40%"></span></div><p class="vs-hint">${t('loadingSummary')}</p>`;
     this.setActiveTab('summary');
   }
 
@@ -302,9 +343,9 @@ export class SummaryPanel {
           el.addEventListener('click', () => this.seek(Number(el.dataset.ts))));
       } else {
         this.state = 'error';
-        sv.innerHTML = `<p class="vs-err">${escapeHtml(res?.message ?? '出错了')}</p>
-          ${res?.code === 'NO_PROVIDER' ? '<p><a href="#" class="vs-go-settings">前往设置 API Key</a></p>' : ''}
-          <button class="vs-retry">重试</button>`;
+        sv.innerHTML = `<p class="vs-err">${escapeHtml(errText(res))}</p>
+          ${res?.code === 'NO_PROVIDER' ? `<p><a href="#" class="vs-go-settings">${t('goSettings')}</a></p>` : ''}
+          <button class="vs-retry">${t('btnRetry')}</button>`;
         sv.querySelector('.vs-retry')?.addEventListener('click', () => void this.summarize(regenerate));
         sv.querySelector('.vs-go-settings')?.addEventListener('click', e => {
           e.preventDefault();
@@ -318,7 +359,7 @@ export class SummaryPanel {
       if (!sv) return;
       this.state = 'error';
       sv.innerHTML = `<p class="vs-err">${escapeHtml(String(e?.message ?? e))}</p>
-        <button class="vs-retry">重试</button>`;
+        <button class="vs-retry">${t('btnRetry')}</button>`;
       sv.querySelector('.vs-retry')?.addEventListener('click', () => void this.summarize(regenerate));
     } finally {
       this.inFlight = false;
@@ -332,14 +373,14 @@ export class SummaryPanel {
     // 与 summarize dedupe 同构：在飞时切到导图 tab，恢复 loading 态而非静默无反应
     if (this.mmInFlight) {
       const mv0 = this.mindmapView();
-      if (mv0) mv0.innerHTML = '<div class="vs-skel"><span class="vs-sk" style="width:50%"></span><span class="vs-sk" style="width:70%"></span><span class="vs-sk" style="width:60%"></span></div><p class="vs-hint">正在生成思维导图…</p>';
+      if (mv0) mv0.innerHTML = `<div class="vs-skel"><span class="vs-sk" style="width:50%"></span><span class="vs-sk" style="width:70%"></span><span class="vs-sk" style="width:60%"></span></div><p class="vs-hint">${t('loadingMm')}</p>`;
       this.setActiveTab('mm');
       return;
     }
     const mv = this.mindmapView();
     if (!mv) return;
     this.mmInFlight = true;
-    mv.innerHTML = '<div class="vs-skel"><span class="vs-sk" style="width:50%"></span><span class="vs-sk" style="width:70%"></span><span class="vs-sk" style="width:60%"></span></div><p class="vs-hint">正在生成思维导图…</p>';
+    mv.innerHTML = `<div class="vs-skel"><span class="vs-sk" style="width:50%"></span><span class="vs-sk" style="width:70%"></span><span class="vs-sk" style="width:60%"></span></div><p class="vs-hint">${t('loadingMm')}</p>`;
     this.setActiveTab('mm');
     try {
       const payload = await this.getPayload(this.pickedTrack());
@@ -351,8 +392,8 @@ export class SummaryPanel {
         this.mmLoaded = true;
         v.innerHTML = renderMindmapHtml(res.mindmap);
       } else {
-        v.innerHTML = `<p class="vs-err">${escapeHtml(res?.message ?? '出错了')}</p>
-          <button class="vs-retry">重试</button>`;
+        v.innerHTML = `<p class="vs-err">${escapeHtml(errText(res))}</p>
+          <button class="vs-retry">${t('btnRetry')}</button>`;
         v.querySelector('.vs-retry')?.addEventListener('click', () => void this.showMindmap());
       }
     } catch (e: any) {
@@ -361,11 +402,88 @@ export class SummaryPanel {
       const v = this.mindmapView();
       if (!v) return;
       v.innerHTML = `<p class="vs-err">${escapeHtml(String(e?.message ?? e))}</p>
-        <button class="vs-retry">重试</button>`;
+        <button class="vs-retry">${t('btnRetry')}</button>`;
       v.querySelector('.vs-retry')?.addEventListener('click', () => void this.showMindmap());
     } finally {
       this.mmInFlight = false;
     }
+  }
+
+  // 「字幕」tab：store→请求携带→回源三级获取（GET_TRANSCRIPT）；字幕文本是
+  // 页面侧不可信数据——一律 textContent 渲染，不走 innerHTML
+  private async showTranscript() {
+    const v = this.ccView();
+    if (!v || this.ccInFlight) return;
+    this.ccInFlight = true;
+    const list = v.querySelector<HTMLElement>('.vs-cc-list');
+    if (list) list.innerHTML = '<div class="vs-skel"><span class="vs-sk" style="width:70%"></span><span class="vs-sk" style="width:85%"></span><span class="vs-sk" style="width:60%"></span></div>';
+    try {
+      const payload = await this.getPayload(this.pickedTrack());
+      const res = await browser.runtime.sendMessage({ type: 'GET_TRANSCRIPT', ...payload }) as TranscriptViewResponse | undefined;
+      if (this.destroyed) return;
+      const l = this.ccView()?.querySelector<HTMLElement>('.vs-cc-list');
+      if (!l) return;
+      if (res?.ok) {
+        this.ccLoaded = true;
+        l.textContent = '';
+        for (const s of res.segments) this.renderCcRow(l, s);
+      } else {
+        l.innerHTML = `<p class="vs-err">${escapeHtml(errText(res, 'errTranscript'))}</p><button class="vs-retry">${t('btnRetry')}</button>`;
+        l.querySelector('.vs-retry')?.addEventListener('click', () => void this.showTranscript());
+      }
+    } catch (e: any) {
+      if (this.destroyed) return;
+      if (this.isDeadContext(e)) { this.showContextInvalidated(); return; }
+      const l = this.ccView()?.querySelector<HTMLElement>('.vs-cc-list');
+      if (l) {
+        l.innerHTML = `<p class="vs-err">${escapeHtml(String(e?.message ?? e))}</p><button class="vs-retry">${t('btnRetry')}</button>`;
+        l.querySelector('.vs-retry')?.addEventListener('click', () => void this.showTranscript());
+      }
+    } finally {
+      this.ccInFlight = false;
+    }
+  }
+
+  private renderCcRow(list: HTMLElement, s: TranscriptSegment) {
+    const btn = document.createElement('button');
+    btn.className = 'vs-cc-row';
+    const ts = document.createElement('span');
+    ts.className = 'vs-ts';
+    ts.textContent = fmtTs(s.start);
+    const txt = document.createElement('span');
+    txt.className = 'vs-cc-text';
+    txt.textContent = s.text;
+    btn.append(ts, txt);
+    btn.addEventListener('click', () => this.seek(s.start));
+    list.appendChild(btn);
+  }
+
+  // 问答历史回放：SW 侧 qa:{vid} 持久化的问答对，首次激活 tab 时拉取
+  private async loadQaHistory() {
+    this.qaLoaded = true;
+    try {
+      const payload = await this.getPayload(this.pickedTrack());
+      const res = await browser.runtime.sendMessage({ type: 'GET_QA_HISTORY', ...payload }) as QaHistoryResponse | undefined;
+      if (this.destroyed || !res?.ok || !res.entries.length) return;
+      const list = this.qaList();
+      if (!list) return;
+      this.qaView()?.querySelector('.vs-qa-empty')?.remove();
+      for (const e of res.entries) this.renderQaItem(list, e.q, e.a);
+      list.lastElementChild?.scrollIntoView({ block: 'nearest' });
+    } catch { /* 历史回放失败静默：不阻塞新提问 */ }
+  }
+
+  private renderQaItem(list: HTMLElement, q: string, a: string) {
+    const item = document.createElement('div');
+    item.className = 'vs-qa-item';
+    const qp = document.createElement('p');
+    qp.className = 'vs-qa-q';
+    qp.textContent = q;
+    const ap = document.createElement('p');
+    ap.className = 'vs-qa-a';
+    ap.textContent = a;
+    item.append(qp, ap);
+    list.appendChild(item);
   }
 
   private async exportKind(kind: 'md' | 'srt') {
@@ -379,7 +497,7 @@ export class SummaryPanel {
       if (res?.ok) {
         this.download(res.filename, res.content, kind);
       } else {
-        this.showNotice(res?.message ?? '导出失败', () => void this.exportKind(kind));
+        this.showNotice(errText(res, 'errExport'), () => void this.exportKind(kind));
       }
     } catch (e: any) {
       if (this.destroyed) return;
@@ -401,9 +519,9 @@ export class SummaryPanel {
       if (this.destroyed) return;
       if (res?.ok) {
         await this.copyText(res.content);
-        this.showNotice('已复制 Markdown，可直接粘贴到 Obsidian / Notion');
+        this.showNotice(t('noticeCopiedMd'));
       } else {
-        this.showNotice(res?.message ?? '导出失败', () => void this.copyMd());
+        this.showNotice(errText(res, 'errExport'), () => void this.copyMd());
       }
     } catch (e: any) {
       if (this.destroyed) return;
@@ -423,22 +541,22 @@ export class SummaryPanel {
       const n = document.createElement('div');
       n.className = 'vs-notice';
       const span = document.createElement('span');
-      span.textContent = '将发布到 telegra.ph 公开页面（仅总结文本，不含字幕原文）';
+      span.textContent = t('shareConfirm');
       n.appendChild(span);
       const wrap = document.createElement('span');
       wrap.style.whiteSpace = 'nowrap';
-      const mkBtn = (t: string, v: boolean) => {
+      const mkBtn = (txt: string, v: boolean) => {
         const a = document.createElement('a');
         a.href = '#';
-        a.textContent = t;
+        a.textContent = txt;
         a.addEventListener('click', e => { e.preventDefault(); n.remove(); resolve(v); });
         return a;
       };
-      wrap.appendChild(mkBtn('发布', true));
+      wrap.appendChild(mkBtn(t('btnPublish'), true));
       const sep = document.createElement('span');
       sep.textContent = ' / ';
       wrap.appendChild(sep);
-      wrap.appendChild(mkBtn('取消', false));
+      wrap.appendChild(mkBtn(t('btnCancel'), false));
       n.appendChild(wrap);
       b.prepend(n);
     });
@@ -456,9 +574,9 @@ export class SummaryPanel {
       if (this.destroyed) return;
       if (res?.ok) {
         await this.copyText(res.url);
-        this.showNotice('分享链接已复制到剪贴板');
+        this.showNotice(t('noticeShared'));
       } else {
-        this.showNotice(res?.message ?? '分享失败', () => void this.share());
+        this.showNotice(errText(res, 'errShare'), () => void this.share());
       }
     } catch (e: any) {
       if (this.destroyed) return;
@@ -509,7 +627,7 @@ export class SummaryPanel {
     if (retry) {
       const a = document.createElement('a');
       a.href = '#';
-      a.textContent = '重试';
+      a.textContent = t('btnRetry');
       a.addEventListener('click', e => { e.preventDefault(); n.remove(); retry(); });
       n.appendChild(a);
     }
@@ -532,7 +650,7 @@ export class SummaryPanel {
     this.qaView()?.querySelector('.vs-qa-empty')?.remove();
     const item = document.createElement('div');
     item.className = 'vs-qa-item';
-    item.innerHTML = `<p class="vs-qa-q">${escapeHtml(q)}</p><p class="vs-qa-a">思考中…</p>`;
+    item.innerHTML = `<p class="vs-qa-q">${escapeHtml(q)}</p><p class="vs-qa-a">${t('qaThinking')}</p>`;
     list.appendChild(item);
     item.scrollIntoView({ block: 'nearest' });
     await this.sendQuestion(q, item);
@@ -557,7 +675,7 @@ export class SummaryPanel {
         a.textContent = res.answer; // P2 纯文本展示（pre-wrap），不引 markdown 库
       } else {
         a.classList.add('vs-err');
-        a.textContent = res?.message ?? '出错了';
+        a.textContent = errText(res);
         this.restoreQuestion(q);
         this.addQaRetry(item, q);
       }
@@ -581,11 +699,11 @@ export class SummaryPanel {
     if (item.querySelector('.vs-qa-retry')) return;
     const btn = document.createElement('button');
     btn.className = 'vs-retry vs-qa-retry';
-    btn.textContent = '重试';
+    btn.textContent = t('btnRetry');
     btn.addEventListener('click', () => {
       if (this.destroyed || this.qaInFlight) return;
       const a = item.querySelector<HTMLElement>('.vs-qa-a');
-      if (a) { a.classList.remove('vs-err'); a.textContent = '思考中…'; }
+      if (a) { a.classList.remove('vs-err'); a.textContent = t('qaThinking'); }
       btn.remove();
       this.qaInFlight = true;
       this.setBtnDisabled('.vs-qa-send', true);

@@ -1,4 +1,4 @@
-<!doctype html><html lang="zh"><head><meta charset="utf-8"><title>视频总结 · 设置</title>
+<!doctype html><html><head><meta charset="utf-8"><title>__MSG_optTitle__</title>
 <style>
 :root{--bg:#fff;--fg:#171717;--muted:#6b7280;--border:#e8e8e8;--card:#f7f7f8;--hover:#efefef;--accent:#2563eb;--err:#b91c1c;--ok:#059669}
 @media (prefers-color-scheme:dark){
@@ -35,39 +35,40 @@ button.ghost:hover{background:var(--hover);opacity:1}
 #history .hdel:hover{background:var(--hover);opacity:1}
 #history .empty{color:var(--muted);padding:8px 0;font-size:13px}
 </style></head><body>
-<h1>视频总结</h1>
-<p class="sub">YouTube / Bilibili 视频 AI 总结 · BYOK 与本地模型</p>
-<fieldset><legend>模型来源</legend>
-<label><input type="radio" name="mode" value="auto"> 自动（优先自带 Key，否则用浏览器内置 AI）</label>
-<label><input type="radio" name="mode" value="byok"> 自带 API Key（BYOK）</label>
-<label><input type="radio" name="mode" value="nano"> 浏览器内置 AI（Gemini Nano，需 Chrome 128+）</label>
+<h1>__MSG_extName__</h1>
+<p class="sub">__MSG_optSub__</p>
+<fieldset><legend>__MSG_optProviderMode__</legend>
+<label><input type="radio" name="mode" value="auto"> __MSG_modeAuto__</label>
+<label><input type="radio" name="mode" value="byok"> __MSG_modeByok__</label>
+<label><input type="radio" name="mode" value="nano"> __MSG_modeNano__</label>
 </fieldset>
-<fieldset><legend>BYOK 配置（OpenAI 兼容协议）</legend>
-<label>服务商
+<fieldset><legend>__MSG_optByok__</legend>
+<label>__MSG_labelProvider__
 <select id="preset">
 <option value="https://api.deepseek.com">DeepSeek</option>
 <option value="https://api.openai.com">OpenAI</option>
 <option value="https://generativelanguage.googleapis.com/v1beta/openai">Gemini</option>
 <option value="https://api.moonshot.cn">Moonshot Kimi</option>
-<option value="https://dashscope.aliyuncs.com/compatible-mode">通义千问</option>
-<option value="">自定义</option>
+<option value="https://dashscope.aliyuncs.com/compatible-mode">Qwen</option>
+<option value="">__MSG_presetCustom__</option>
 </select></label>
-<label>Endpoint <input id="endpoint" type="text" placeholder="https://api.deepseek.com"><span class="hint">不含 /chat/completions 后缀</span></label>
-<label>API Key <input id="apiKey" type="password" placeholder="sk-..."><span class="hint">仅保存在本机浏览器，不会上传</span></label>
-<label>模型 <input id="model" type="text" placeholder="deepseek-chat"></label>
+<label>Endpoint <input id="endpoint" type="text" placeholder="https://api.deepseek.com"><span class="hint">__MSG_hintEndpoint__</span></label>
+<label>API Key <input id="apiKey" type="password" placeholder="sk-..."><span class="hint">__MSG_hintApiKey__</span></label>
+<label>__MSG_labelModel__ <input id="model" type="text" placeholder="deepseek-chat"></label>
 </fieldset>
-<fieldset><legend>偏好</legend>
-<label>总结语言
+<fieldset><legend>__MSG_optPrefs__</legend>
+<label>__MSG_labelLang__
 <select id="lang"><option value="zh">中文</option><option value="en">English</option></select></label>
-<label><input type="checkbox" id="panelOpen"> 打开视频页时自动展开面板</label>
+<label><input type="checkbox" id="panelOpen"> __MSG_labelPanelOpen__</label>
+<label><input type="checkbox" id="autoSum"> __MSG_labelAutoSum__</label>
 </fieldset>
 <div class="btnrow">
-<button id="save">保存</button>
-<button id="clearCache" class="ghost">清除总结缓存</button>
+<button id="save">__MSG_btnSave__</button>
+<button id="clearCache" class="ghost">__MSG_btnClearCache__</button>
 <span id="status"></span>
 </div>
-<p class="hint">总结内容与视频不符时可尝试清除缓存后重新生成。</p>
-<fieldset><legend>总结历史</legend>
-<div id="history"><p class="empty">加载中…</p></div>
+<p class="hint">__MSG_hintClearCache__</p>
+<fieldset><legend>__MSG_optHistory__</legend>
+<div id="history"><p class="empty">__MSG_loading__</p></div>
 </fieldset>
 <script type="module" src="./main.ts"></script></body></html>
