@@ -5,7 +5,11 @@
 ## 功能
 
 - 侧边面板（Shadow DOM 注入，不受页面样式影响）
-- 字幕提取：YouTube 上传/自动字幕（json3）、B站 CC + **AI 字幕**（WBI 签名兜底，复用登录态）
+- 字幕提取：B站 CC + **AI 字幕**（WBI 签名兜底，复用登录态）；YouTube 四级级联：
+  1. timedtext 页面同源直抓
+  2. Innertube `get_transcript`（"显示文字稿"官方 API）
+  3. 借播放器字幕请求——开 CC 触发的 timedtext URL 自带 PO Token，经资源计时 API 复用
+  4. Innertube 客户端轮换（ANDROID/IOS/MWEB，应对分批 PO Token 推送）
 - 总结模型：
   - **BYOK**：任意 OpenAI 兼容端点（DeepSeek、OpenAI、Gemini、Moonshot、通义、本地 Ollama 等），Key 仅存本机 `storage.local`
   - **Gemini Nano**：Chrome 128+ 内置端侧模型，免配置兜底
