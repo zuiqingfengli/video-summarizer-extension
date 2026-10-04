@@ -84,8 +84,35 @@ describe('handleSummarize', () => {
   });
 });
 
-describe('defaultFetchTranscript bilibili cid fallback', () => {
+describe('defaultFetchTranscript', () => {
   afterEach(() => vi.unstubAllGlobals());
+
+  const settings = { providerMode: 'auto', endpoint: '', apiKey: '', model: '', summaryLanguage: 'zh', panelDefaultOpen: false } as any;
+
+  it('youtube: uses in-page segments without network', async () => {
+    const fetchSpy = vi.fn();
+    vi.stubGlobal('fetch', fetchSpy);
+    const t = await defaultFetchTranscript({
+      source: 'youtube', videoId: 'abc', title: 'T', trackKind: 'auto', language: 'en',
+      segments: [{ start: 0, duration: 1, text: 'hello' }, { start: 1, duration: 1, text: '' }, { start: '2' as any, duration: 1, text: 'world' }],
+    }, settings);
+    expect(t.segments).toHaveLength(2);
+    expect(t.trackKind).toBe('auto');
+    expect(t.language).toBe('en');
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it('youtube: empty in-page segments fall back to tracks fetch', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => ({
+      ok: true,
+      json: async () => ({ events: [{ tStartMs: 0, dDurationMs: 1000, segs: [{ utf8: 'hi' }] }] }),
+    })));
+    const t = await defaultFetchTranscript({
+      source: 'youtube', videoId: 'abc', title: 'T', segments: [],
+      tracks: [{ baseUrl: 'https://www.youtube.com/api/timedtext?v=abc', languageCode: 'en' }],
+    }, settings);
+    expect(t.segments).toHaveLength(1);
+  });
 
   it('resolves cid via view api when req.cid missing', async () => {
     const urls: string[] = [];

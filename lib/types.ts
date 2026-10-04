@@ -1,6 +1,10 @@
 export interface TranscriptSegment { start: number; duration: number; text: string }
 export type VideoSource = 'youtube' | 'bilibili';
-export interface VideoRef { source: VideoSource; videoId: string; cid?: number; p?: number; title?: string }
+export interface VideoRef {
+  source: VideoSource; videoId: string; cid?: number; p?: number; title?: string;
+  // YouTube：字幕在页面上下文内抓取后随请求上行（timedtext 在 SW 无会话会被放空 body）
+  segments?: TranscriptSegment[]; trackKind?: 'uploaded' | 'auto'; language?: string;
+}
 export interface TranscriptResult {
   videoId: string; title: string; trackKind: 'uploaded' | 'auto'; language?: string;
   segments: TranscriptSegment[];

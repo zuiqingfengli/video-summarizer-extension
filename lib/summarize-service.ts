@@ -32,6 +32,18 @@ const ERROR_CODES = new Set(['NO_CAPTIONS', 'NEED_LOGIN', 'NO_PROVIDER', 'FETCH_
 
 export const defaultFetchTranscript: Deps['fetchTranscript'] = async (req, settings) => {
   if (req.source === 'youtube') {
+    // 页面上下文已抓好的字幕段优先（timedtext 在 SW 无会话上下文会放空 body）；
+    // 缺失时退回 SW 直接按 tracks 回源（测试/其他调用方路径）
+    const segments = (req.segments ?? [])
+      .map(s => ({ start: Number(s?.start) || 0, duration: Number(s?.duration) || 0, text: String(s?.text ?? '') }))
+      .filter(s => s.text);
+    if (segments.length) {
+      return {
+        videoId: req.videoId, title: req.title ?? '', segments,
+        trackKind: req.trackKind === 'auto' ? 'auto' : 'uploaded',
+        language: req.language,
+      };
+    }
     return fetchYouTubeTranscript(req.videoId, req.title ?? '', req.tracks ?? [], settings.summaryLanguage);
   }
   // cid 缺失（页面状态脏/提取失败）时用 view API 按 bvid+p 解析，避免拿错视频字幕

@@ -1,8 +1,10 @@
 import { defineContentScript } from 'wxt/sandbox';
+import { browser } from 'wxt/browser';
 import { probePage } from '../lib/page-probe';
 import { extractBvid } from '../lib/extractors/bilibili';
-import { extractJsonObject, getCaptionTracks } from '../lib/extractors/youtube';
+import { extractJsonObject, getCaptionTracks, pickTrack, parseJson3 } from '../lib/extractors/youtube';
 import { SummaryPanel } from '../lib/panel/panel';
+import type { TranscriptSegment } from '../lib/types';
 
 export default defineContentScript({
   matches: ['*://*.youtube.com/watch*', '*://*.bilibili.com/video/*'],
@@ -11,6 +13,14 @@ export default defineContentScript({
     let panel: SummaryPanel | null = null;
 
     const isYoutube = location.hostname.includes('youtube.com');
+
+    // 字幕轨语言偏好与总结语言一致；读设置失败静默退化为默认轨
+    const summaryLang = async (): Promise<string | undefined> => {
+      try {
+        const res = await browser.runtime.sendMessage({ type: 'GET_SETTINGS' }) as { settings?: { summaryLanguage?: string } } | undefined;
+        return res?.settings?.summaryLanguage;
+      } catch { return undefined; }
+    };
 
     // payload 在 summarize 时惰性收集：SPA 切换视频后 tracks/cid 取当前页最新值
     const getPayload = async () => {
@@ -28,7 +38,21 @@ export default defineContentScript({
         }
         const tracks = getCaptionTracks(pr);
         const title = pr?.videoDetails?.title ?? document.title;
-        return { source: 'youtube', videoId, title, tracks };
+        // timedtext 在 SW 里裸请求会被 YouTube 返回空 body（缺 PO Token/会话）——
+        // 在页面上下文内 fetch 与播放器自身拉字幕完全同构（同源+带 cookie）。
+        // 字幕段直接随 payload 上行，SW 失败时仍可按 tracks 回源兜底。
+        const track = pickTrack(tracks, await summaryLang());
+        let segments: TranscriptSegment[] = [];
+        if (track) {
+          const sep = track.baseUrl.includes('?') ? '&' : '?';
+          const json = await fetch(`${track.baseUrl}${sep}fmt=json3`).then(r => (r.ok ? r.json() : null)).catch(() => null);
+          if (json) segments = parseJson3(json);
+        }
+        return {
+          source: 'youtube', videoId, title, tracks, segments,
+          trackKind: track?.kind === 'asr' ? 'auto' : 'uploaded',
+          language: track?.languageCode,
+        };
       }
       // bilibili：__INITIAL_STATE__.videoData.pages[p-1].cid 是多 P 视频的正确 cid
       const videoId = extractBvid(location.href) ?? '';
