@@ -5,10 +5,42 @@ import type { KVStore, Summary } from './types';
 export function cacheKey(p: { source: string; videoId: string; provider: string; model: string; lang: string }, prefix = 'sum') {
   return `${prefix}:${p.source}:${p.videoId}:${p.provider}:${p.model}:${p.lang}`;
 }
+// 缓存治理：TTL 防止永久命中陈旧数据；MAX_ENTRIES 防写爆 storage.local 配额
+// （MV3 默认 10MB，超量按 _cachedAt 淘汰最旧条目）
+const TTL_MS = 30 * 24 * 3600_000;
+const MAX_ENTRIES = 200;
+const isCacheKey = (k: string) => k.startsWith('sum:') || k.startsWith('mm:');
+const isStale = (cachedAt: unknown) =>
+  typeof cachedAt === 'number' && Date.now() - cachedAt > TTL_MS;
+
 export async function getCached<T = Summary>(key: string, storage: KVStore = browser.storage.local): Promise<T | null> {
   const r = await storage.get(key);
-  return (r?.[key] as T) ?? null;
+  const v = r?.[key] as (T & { _cachedAt?: number }) | undefined;
+  if (!v) return null;
+  if (isStale(v._cachedAt)) {
+    await storage.remove(key).catch(() => {});
+    return null;
+  }
+  return v;
 }
+
 export async function setCached<T extends object>(key: string, s: T, storage: KVStore = browser.storage.local) {
   await storage.set({ [key]: { ...s, _cachedAt: Date.now() } });
+  evict(storage).catch(() => {}); // 淘汰失败不阻塞写入
+}
+
+// 惰性驱逐：先清过期，再按 _cachedAt 升序淘汰到 MAX_ENTRIES；只动 sum:/mm: 前缀
+async function evict(storage: KVStore) {
+  const all = await storage.get(null);
+  const entries = Object.entries(all)
+    .filter(([k, v]) => isCacheKey(k) && typeof (v as any)?._cachedAt === 'number')
+    .sort((a, b) => (a[1] as any)._cachedAt - (b[1] as any)._cachedAt); // 最旧在前
+  const stale = entries.filter(([, v]) => isStale((v as any)._cachedAt)).map(([k]) => k);
+  const liveEntries = entries.filter(([, v]) => !isStale((v as any)._cachedAt));
+  const drop = stale.concat(
+    liveEntries.length > MAX_ENTRIES
+      ? liveEntries.slice(0, liveEntries.length - MAX_ENTRIES).map(([k]) => k)
+      : []
+  );
+  if (drop.length) await storage.remove(drop);
 }

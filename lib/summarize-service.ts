@@ -25,7 +25,7 @@ export interface Deps {
   fetchTranscript: (req: SummarizeRequest, settings: Settings) => Promise<TranscriptResult>;
   getSettings: () => Promise<Settings>;
   resolveProvider: typeof resolveProvider;
-  storage: Pick<typeof browser.storage.local, 'get' | 'set'>;
+  storage: Pick<typeof browser.storage.local, 'get' | 'set' | 'remove'>;
 }
 
 const ERROR_CODES = new Set(['NO_CAPTIONS', 'NEED_LOGIN', 'NO_PROVIDER', 'FETCH_FAILED', 'LLM_FAILED']);

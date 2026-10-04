@@ -20,4 +20,47 @@ describe('cache', () => {
     expect(await getCached('k1', st)).toMatchObject(sum);
     expect(await getCached('missing', st)).toBeNull();
   });
+
+  it('expired entry → null + removed', async () => {
+    const st = fakeStorage() as any;
+    st._data['sum:old'] = { ...sum, _cachedAt: Date.now() - 31 * 24 * 3600e3 };
+    expect(await getCached('sum:old', st)).toBeNull();
+    expect(st._data['sum:old']).toBeUndefined();
+  });
+
+  it('fresh entry survives TTL check', async () => {
+    const st = fakeStorage() as any;
+    st._data['sum:new'] = { ...sum, _cachedAt: Date.now() - 29 * 24 * 3600e3 };
+    expect(await getCached('sum:new', st)).toMatchObject(sum);
+  });
+
+  it('evicts stale entries on write', async () => {
+    const st = fakeStorage() as any;
+    st._data['sum:stale'] = { ...sum, _cachedAt: Date.now() - 40 * 24 * 3600e3 };
+    st._data['mm:stale'] = { ...sum, _cachedAt: Date.now() - 40 * 24 * 3600e3 };
+    st._data['sum:fresh'] = { ...sum, _cachedAt: Date.now() };
+    await setCached('sum:k', sum, st);
+    await new Promise(r => setTimeout(r, 0)); // evict 是异步的
+    expect(st._data['sum:stale']).toBeUndefined();
+    expect(st._data['mm:stale']).toBeUndefined();
+    expect(st._data['sum:fresh']).toBeTruthy();
+    expect(st._data['sum:k']).toBeTruthy();
+  });
+
+  it('evicts oldest when over MAX_ENTRIES, keeps settings keys', async () => {
+    const st = fakeStorage() as any;
+    st._data['settings'] = { providerMode: 'byok' }; // 非缓存键不可动
+    for (let i = 0; i < 205; i++) {
+      st._data[`sum:v${i}`] = { ...sum, _cachedAt: Date.now() - 205 + i }; // v0 最旧，均未过期
+    }
+    await setCached('sum:new', sum, st);
+    await new Promise(r => setTimeout(r, 0));
+    const keys = Object.keys(st._data).filter(k => k.startsWith('sum:'));
+    expect(keys.length).toBe(200);
+    expect(st._data['sum:v0']).toBeUndefined(); // 最旧的被淘汰
+    expect(st._data['sum:v5']).toBeUndefined();
+    expect(st._data['sum:v6']).toBeTruthy();
+    expect(st._data['sum:new']).toBeTruthy();
+    expect(st._data['settings']).toEqual({ providerMode: 'byok' });
+  });
 });

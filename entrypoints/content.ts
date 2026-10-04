@@ -2,9 +2,9 @@ import { defineContentScript } from 'wxt/sandbox';
 import { browser } from 'wxt/browser';
 import { probePage } from '../lib/page-probe';
 import { extractBvid } from '../lib/extractors/bilibili';
-import { extractJsonObject, getCaptionTracks, pickTrack, parseJson3, json3Url, getTranscriptParams, parseGetTranscript, parseTimedXml } from '../lib/extractors/youtube';
+import { extractJsonObject, getCaptionTracks } from '../lib/extractors/youtube';
+import { fetchYoutubeCaptions } from '../lib/youtube-cascade';
 import { SummaryPanel } from '../lib/panel/panel';
-import type { TranscriptSegment } from '../lib/types';
 
 declare const __BUILD_TS__: string;
 
@@ -53,131 +53,41 @@ export default defineContentScript({
         const tracks = getCaptionTracks(pr);
         const title = pr?.videoDetails?.title ?? document.title;
         const lang = await summaryLang();
-        // 级联三路取字幕：① 页面同源 timedtext  ② Innertube get_transcript（"显示
-        // 文字稿"面板 API） ③ ANDROID 客户端 player（不受 PO Token 限制，其
-        // captionTracks 可裸抓）。任一成功即止，失败细节汇总进 capFetchError。
-        let segments: TranscriptSegment[] = [];
-        let capFetchError = `b${__BUILD_TS__}`;
-        let track = pickTrack(tracks, lang);
-        const tryJson3 = async (baseUrl: string | undefined, tag: string) => {
-          if (!baseUrl) return;
-          try {
-            // fmt=json3 必须覆写而非追加：部分 baseUrl 自带 fmt=srv3，重复参数被忽略会返回 XML
-            const res = await fetch(json3Url(baseUrl));
-            const text = res.ok ? await res.text() : '';
-            if (!res.ok) { capFetchError += ` | ${tag}:HTTP${res.status}`; return; }
-            if (!text) { capFetchError += ` | ${tag}:empty`; return; }
-            try { segments = parseJson3(JSON.parse(text)); }
-            catch { capFetchError += ` | ${tag}:not-json ${text.slice(0, 60)}`; }
-          } catch (e: any) { capFetchError += ` | ${tag}:${String(e?.message ?? e).slice(0, 60)}`; }
-        };
-        // INNERTUBE_API_KEY/CLIENT_VERSION 三源兜底：live DOM 内嵌 ytcfg.set script、
-        // 抓取页 HTML（必要时补一次 fetch）、window.ytcfg probe（CSP 可能拦）。
-        // 正则与 yt-dlp 的网页提取思路一致
-        const cfgRe = (name: string, html: string) =>
-          html.match(new RegExp(`"${name}":"([^"]+)"`))?.[1];
-        let cfgSrc = '';
-        const pageHtml = document.documentElement.innerHTML;
-        let apiKey = cfgRe('INNERTUBE_API_KEY', pageHtml) ?? cfgRe('INNERTUBE_API_KEY', htmlCache);
-        let clientVer = cfgRe('INNERTUBE_CLIENT_VERSION', pageHtml) ?? cfgRe('INNERTUBE_CLIENT_VERSION', htmlCache);
-        if (!apiKey) {
-          htmlCache ||= await fetch(location.href).then(r => r.text()).catch(() => '');
-          apiKey = cfgRe('INNERTUBE_API_KEY', htmlCache);
-          clientVer ||= cfgRe('INNERTUBE_CLIENT_VERSION', htmlCache);
-          cfgSrc = 'fetch';
-        } else cfgSrc = 'dom';
-        apiKey ??= await probePage<string>("window.ytcfg?.get?.('INNERTUBE_API_KEY') ?? window.ytcfg?.data_?.INNERTUBE_API_KEY ?? null") ?? undefined;
-        if (apiKey && cfgSrc === 'fetch') cfgSrc = 'probe';
-        clientVer ??= await probePage<string>("window.ytcfg?.get?.('INNERTUBE_CLIENT_VERSION') ?? window.ytcfg?.data_?.INNERTUBE_CLIENT_VERSION ?? null") ?? undefined;
-        if (!apiKey) cfgSrc = 'none';
-        if (track) await tryJson3(track.baseUrl, 'tt');
-        if (!segments.length) {
-          const params = getTranscriptParams(pr);
-          if (params && apiKey) {
-            const j = await fetch(`https://www.youtube.com/youtubei/v1/get_transcript?key=${apiKey}`, {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                context: { client: { clientName: 'WEB', clientVersion: clientVer, hl: 'en' } },
-                params,
-              }),
-            }).then(r => (r.ok ? r.json() : null)).catch(() => null);
-            if (j) segments = parseGetTranscript(j);
-            if (!segments.length) capFetchError += ' | gt:empty';
-          } else {
-            capFetchError += ` | gt:no-params/key:${cfgSrc}`;
-          }
-        }
-        // 借播放器自己的字幕请求：优先直接解析 MAIN world 钩子截获的响应体
-        // （零额外请求）；截不到再退回资源计时里的 pot URL 重抓（可能 429）
-        if (!segments.length) {
-          const vcap = () => capturedCaps.filter(c => c.url.includes(`v=${videoId}`)).pop();
-          const timedtextUrls = () =>
-            (performance.getEntriesByType('resource') as PerformanceResourceTiming[])
-              .map(e => e.name)
-              .filter(u => u.includes('timedtext') && u.includes(`v=${videoId}`));
-          let cap = vcap();
+        // 字幕级联细节全在 lib/youtube-cascade.ts（可单测）；这里只提供页面侧能力：
+        // capturedCaps 截获缓冲 → postMessage 触发播放器切轨 → 轮询等待 → 恢复轨道
+        const vcap = () => capturedCaps.filter(c => c.url.includes(`v=${videoId}`)).pop();
+        const timedtextUrls = () =>
+          (performance.getEntriesByType('resource') as PerformanceResourceTiming[])
+            .map(e => e.name)
+            .filter(u => u.includes('timedtext') && u.includes(`v=${videoId}`));
+        const borrowPlayerCaptions = async () => {
+          const cap = vcap();
+          if (cap) return { body: cap.body };
+          window.postMessage({ __vsCapCmd: 'trigger', lang }, location.origin);
+          const deadline = Date.now() + 4000;
           let potUrl: string | undefined;
-          if (!cap) {
-            // 不点 CC 按钮（会弄乱用户的字幕/自动翻译轨选择）——postMessage 让
-            // MAIN world 钩子用播放器 API 临时切轨产生 timedtext 请求，
-            // 抓完由 restore 指令精确恢复原轨道
-            window.postMessage({ __vsCapCmd: 'trigger', lang }, location.origin);
-            const deadline = Date.now() + 4000;
-            try {
-              while (!cap && Date.now() < deadline) {
-                await new Promise(r => setTimeout(r, 300));
-                cap = vcap();
-                potUrl ||= timedtextUrls().pop();
-              }
-            } finally {
-              window.postMessage({ __vsCapCmd: 'restore' }, location.origin);
+          let got: { url: string; body: string } | undefined;
+          try {
+            while (!got && Date.now() < deadline) {
+              await new Promise(r => setTimeout(r, 300));
+              got = vcap();
+              potUrl ||= timedtextUrls().pop();
             }
+          } finally {
+            window.postMessage({ __vsCapCmd: 'restore' }, location.origin);
           }
-          if (cap) {
-            const b = cap.body.trimStart();
-            try {
-              segments = b.startsWith('<') ? parseTimedXml(b) : parseJson3(JSON.parse(b));
-            } catch {}
-            if (!segments.length) capFetchError += ' | pot:captured-unparsed';
-          } else {
-            potUrl ||= timedtextUrls().filter(u => u.includes('pot=')).pop() ?? timedtextUrls().pop();
-            if (potUrl) await tryJson3(potUrl, 'pot');
-            else capFetchError += ' | pot:no-url';
-          }
-        }
-        // 客户端轮换：YouTube 对各客户端分批要求 PO Token，某客户端被墙就换下一个
-        // （yt-dlp 同款策略）。X-YouTube-Client-Name 用数字 client id
-        if (!segments.length && apiKey) {
-          const clients = [
-            { tag: 'droid', name: 'ANDROID', ver: '20.10.38', id: '3', extra: { androidSdkVersion: 34 } },
-            { tag: 'ios', name: 'IOS', ver: '20.10.4', id: '5', extra: { deviceModel: 'iPhone16,2' } },
-            { tag: 'mweb', name: 'MWEB', ver: '2.20250311.03.00', id: '2', extra: {} },
-          ];
-          for (const c of clients) {
-            const apr = await fetch(`https://www.youtube.com/youtubei/v1/player?key=${apiKey}`, {
-              method: 'POST',
-              headers: {
-                'Content-Type': 'application/json',
-                'X-YouTube-Client-Name': c.id,
-                'X-YouTube-Client-Version': c.ver,
-              },
-              body: JSON.stringify({
-                context: { client: { clientName: c.name, clientVersion: c.ver, hl: 'en', ...c.extra } },
-                videoId,
-              }),
-            }).then(r => (r.ok ? r.json() : null)).catch(() => null);
-            if (!apr) { capFetchError += ` | ${c.tag}:req-fail`; continue; }
-            const atracks = getCaptionTracks(apr);
-            const atrack = pickTrack(atracks, lang);
-            if (!atrack) {
-              capFetchError += ` | ${c.tag}:${apr.playabilityStatus?.status ?? 'ok'}-no-caps`;
-              continue;
-            }
-            await tryJson3(atrack.baseUrl, c.tag);
-            if (segments.length) { track = atrack; break; }
-          }
-        }
+          return got ? { body: got.body } : { url: potUrl };
+        };
+        const { segments, track, capFetchError } = await fetchYoutubeCaptions(videoId, pr, lang, {
+          fetch,
+          pageHtml: document.documentElement.innerHTML,
+          fetchPageHtml: async () =>
+            htmlCache ||= await fetch(location.href).then(r => r.text()).catch(() => ''),
+          probeValue: expr => probePage(expr),
+          timedtextUrls,
+          borrowPlayerCaptions,
+          buildTag: `b${__BUILD_TS__}`,
+        });
         return {
           source: 'youtube', videoId, title, tracks, segments, capFetchError,
           trackKind: track?.kind === 'asr' ? 'auto' : 'uploaded',

@@ -1,0 +1,142 @@
+import type { TranscriptSegment } from './types';
+import {
+  type CaptionTrack, getCaptionTracks, pickTrack,
+  parseJson3, json3Url, getTranscriptParams, parseGetTranscript, parseTimedXml,
+} from './extractors/youtube';
+
+// YouTube 字幕四级级联（从 content.ts 抽出以可单测）：
+// ① timedtext 同源直抓  ② Innertube get_transcript
+// ③ 借播放器自身字幕请求（pot 响应体/pot URL）  ④ ANDROID/IOS/MWEB 客户端轮换
+// 所有 DOM/页面能力经 deps 注入，失败细节汇总进 capFetchError 便于真机定位
+export interface YoutubeCascadeDeps {
+  fetch: typeof fetch;
+  pageHtml: string;                       // document.documentElement.innerHTML
+  fetchPageHtml: () => Promise<string>;   // fetch(location.href).text()，懒加载
+  probeValue: (expr: string) => Promise<any>;
+  timedtextUrls: () => string[];          // 资源计时里的 timedtext URL
+  // 借播放器字幕：先查已截获响应体；没有则触发播放器切轨加载并等待，
+  // 返回 {body} 或 {url}（body 优先——零额外请求，url 重抓可能 429）
+  borrowPlayerCaptions: () => Promise<{ body?: string; url?: string }>;
+  buildTag: string;
+}
+
+export interface YoutubeCascadeResult {
+  segments: TranscriptSegment[];
+  track: CaptionTrack | null;
+  capFetchError: string;
+}
+
+const INNERTUBE_CLIENTS = [
+  { tag: 'droid', name: 'ANDROID', ver: '20.10.38', id: '3', extra: { androidSdkVersion: 34 } },
+  { tag: 'ios', name: 'IOS', ver: '20.10.4', id: '5', extra: { deviceModel: 'iPhone16,2' } },
+  { tag: 'mweb', name: 'MWEB', ver: '2.20250311.03.00', id: '2', extra: {} },
+];
+
+export async function fetchYoutubeCaptions(
+  videoId: string, pr: any, lang: string | undefined, deps: YoutubeCascadeDeps,
+): Promise<YoutubeCascadeResult> {
+  const { fetch: doFetch, probeValue, timedtextUrls, borrowPlayerCaptions, buildTag } = deps;
+  const tracks = getCaptionTracks(pr);
+  let segments: TranscriptSegment[] = [];
+  let capFetchError = buildTag;
+  let track = pickTrack(tracks, lang);
+
+  const tryJson3 = async (baseUrl: string | undefined, tag: string) => {
+    if (!baseUrl) return;
+    try {
+      // fmt=json3 必须覆写而非追加：baseUrl 自带 fmt=srv3 时重复参数被忽略会返回 XML
+      const res = await doFetch(json3Url(baseUrl));
+      const text = res.ok ? await res.text() : '';
+      if (!res.ok) { capFetchError += ` | ${tag}:HTTP${res.status}`; return; }
+      if (!text) { capFetchError += ` | ${tag}:empty`; return; }
+      try { segments = parseJson3(JSON.parse(text)); }
+      catch { capFetchError += ` | ${tag}:not-json ${text.slice(0, 60)}`; }
+    } catch (e: any) { capFetchError += ` | ${tag}:${String(e?.message ?? e).slice(0, 60)}`; }
+  };
+
+  // INNERTUBE_API_KEY/CLIENT_VERSION 三源：live DOM ytcfg.set → 抓取页 HTML → window.ytcfg
+  const cfgRe = (name: string, html: string) =>
+    html.match(new RegExp(`"${name}":"([^"]+)"`))?.[1];
+  let cfgSrc = '';
+  let htmlCache = '';
+  let apiKey = cfgRe('INNERTUBE_API_KEY', deps.pageHtml);
+  let clientVer = cfgRe('INNERTUBE_CLIENT_VERSION', deps.pageHtml);
+  if (!apiKey) {
+    htmlCache = await deps.fetchPageHtml();
+    apiKey = cfgRe('INNERTUBE_API_KEY', htmlCache);
+    clientVer ||= cfgRe('INNERTUBE_CLIENT_VERSION', htmlCache);
+    cfgSrc = 'fetch';
+  } else cfgSrc = 'dom';
+  apiKey ??= await probeValue("window.ytcfg?.get?.('INNERTUBE_API_KEY') ?? window.ytcfg?.data_?.INNERTUBE_API_KEY ?? null") ?? undefined;
+  if (apiKey && cfgSrc === 'fetch') cfgSrc = 'probe';
+  clientVer ??= await probeValue("window.ytcfg?.get?.('INNERTUBE_CLIENT_VERSION') ?? window.ytcfg?.data_?.INNERTUBE_CLIENT_VERSION ?? null") ?? undefined;
+  if (!apiKey) cfgSrc = 'none';
+
+  // ① timedtext
+  if (track) await tryJson3(track.baseUrl, 'tt');
+
+  // ② Innertube get_transcript（"显示文字稿"面板 API，params 在 engagementPanels）
+  if (!segments.length) {
+    const params = getTranscriptParams(pr);
+    if (params && apiKey) {
+      const j = await doFetch(`https://www.youtube.com/youtubei/v1/get_transcript?key=${apiKey}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          context: { client: { clientName: 'WEB', clientVersion: clientVer, hl: 'en' } },
+          params,
+        }),
+      }).then(r => (r.ok ? r.json() : null)).catch(() => null);
+      if (j) segments = parseGetTranscript(j);
+      if (!segments.length) capFetchError += ' | gt:empty';
+    } else {
+      capFetchError += ` | gt:no-params/key:${cfgSrc}`;
+    }
+  }
+
+  // ③ 借播放器字幕：响应体优先，pot URL 重抓兜底
+  if (!segments.length) {
+    const cap = await borrowPlayerCaptions();
+    if (cap?.body) {
+      const b = cap.body.trimStart();
+      try {
+        segments = b.startsWith('<') ? parseTimedXml(b) : parseJson3(JSON.parse(b));
+      } catch {}
+      if (!segments.length) capFetchError += ' | pot:captured-unparsed';
+    } else {
+      const potUrl = cap?.url
+        ?? timedtextUrls().filter(u => u.includes('pot=')).pop()
+        ?? timedtextUrls().pop();
+      if (potUrl) await tryJson3(potUrl, 'pot');
+      else capFetchError += ' | pot:no-url';
+    }
+  }
+
+  // ④ Innertube 客户端轮换（X-YouTube-Client-Name 用数字 id）
+  if (!segments.length && apiKey) {
+    for (const c of INNERTUBE_CLIENTS) {
+      const apr = await doFetch(`https://www.youtube.com/youtubei/v1/player?key=${apiKey}`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-YouTube-Client-Name': c.id,
+          'X-YouTube-Client-Version': c.ver,
+        },
+        body: JSON.stringify({
+          context: { client: { clientName: c.name, clientVersion: c.ver, hl: 'en', ...c.extra } },
+          videoId,
+        }),
+      }).then(r => (r.ok ? r.json() : null)).catch(() => null);
+      if (!apr) { capFetchError += ` | ${c.tag}:req-fail`; continue; }
+      const atrack = pickTrack(getCaptionTracks(apr), lang);
+      if (!atrack) {
+        capFetchError += ` | ${c.tag}:${apr.playabilityStatus?.status ?? 'ok'}-no-caps`;
+        continue;
+      }
+      await tryJson3(atrack.baseUrl, c.tag);
+      if (segments.length) { track = atrack; break; }
+    }
+  }
+
+  return { segments, track, capFetchError };
+}

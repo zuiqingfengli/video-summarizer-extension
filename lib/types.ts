@@ -26,8 +26,9 @@ export interface Settings {
   summaryLanguage: 'zh' | 'en'; panelDefaultOpen: boolean;
 }
 export interface KVStore {
-  get(key: string | string[]): Promise<Record<string, any>>;
+  get(key: string | string[] | null): Promise<Record<string, any>>;
   set(items: Record<string, any>): Promise<void>;
+  remove(key: string | string[]): Promise<void>;
 }
 export type ErrorCode = 'NO_CAPTIONS' | 'NEED_LOGIN' | 'NO_PROVIDER' | 'FETCH_FAILED' | 'LLM_FAILED';
 export class VideoSummaryError extends Error {
