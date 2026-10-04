@@ -22,8 +22,9 @@ if (!tryRun(`git commit -m "chore: bump version to ${version}"`)) {
 }
 if (!tryRun(`git tag ${tag}`)) console.log(`\n⚠ tag ${tag} 已存在或创建失败`);
 
-if (!tryRun('git push origin master --follow-tags')) {
-  console.log(`\n⚠ push 失败（网络/权限）。恢复后手动执行：\n  git push origin master --follow-tags`);
+// 轻量 tag 不被 --follow-tags 推送，显式推分支 + tag
+if (!tryRun(`git push origin master ${tag}`)) {
+  console.log(`\n⚠ push 失败（网络/权限）。恢复后手动执行：\n  git push origin master ${tag}`);
 }
 if (!tryRun(`gh release create ${tag} "${zip}" --title "${tag}" --generate-notes`)) {
   console.log(`\n⚠ gh release 失败（缺 gh / 未登录 / 网络）。手动执行：\n  gh release create ${tag} "${zip}" --title "${tag}" --generate-notes`);
