@@ -12,6 +12,8 @@ export interface TranscriptResult {
 }
 export interface Chapter { ts: number; title: string; summary: string }
 export interface Summary { tldr: string; keyPoints: string[]; chapters: Chapter[]; rawText?: string }
+// 缓存条目顺带写入的展示元数据：历史页不再解析键取标题/URL（键里也没有 title）
+export interface CacheMeta { _title?: string; _source?: string; _vid?: string; _url?: string; _cachedAt?: number }
 // 思维导图节点：跨边界数据契约（SW→面板）。深度≤3、总节点≤30 由 parseMindmapJson 保证
 export interface MindmapNode { title: string; children?: MindmapNode[] }
 export interface Prompt { system: string; user: string }

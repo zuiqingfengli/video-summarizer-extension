@@ -34,12 +34,15 @@ const INNERTUBE_CLIENTS = [
 
 export async function fetchYoutubeCaptions(
   videoId: string, pr: any, lang: string | undefined, deps: YoutubeCascadeDeps,
+  pickedTrack?: CaptionTrack,
 ): Promise<YoutubeCascadeResult> {
   const { fetch: doFetch, probeValue, timedtextUrls, borrowPlayerCaptions, buildTag } = deps;
   const tracks = getCaptionTracks(pr);
   let segments: TranscriptSegment[] = [];
   let capFetchError = buildTag;
-  let track = pickTrack(tracks, lang);
+  // pickedTrack：面板用户显式选轨优先于语言偏好自动选择
+  let track = pickedTrack ?? pickTrack(tracks, lang);
+  const prefCode = pickedTrack?.languageCode ?? lang;
 
   const tryJson3 = async (baseUrl: string | undefined, tag: string) => {
     if (!baseUrl) return;
@@ -128,7 +131,7 @@ export async function fetchYoutubeCaptions(
         }),
       }).then(r => (r.ok ? r.json() : null)).catch(() => null);
       if (!apr) { capFetchError += ` | ${c.tag}:req-fail`; continue; }
-      const atrack = pickTrack(getCaptionTracks(apr), lang);
+      const atrack = pickTrack(getCaptionTracks(apr), prefCode);
       if (!atrack) {
         capFetchError += ` | ${c.tag}:${apr.playabilityStatus?.status ?? 'ok'}-no-caps`;
         continue;

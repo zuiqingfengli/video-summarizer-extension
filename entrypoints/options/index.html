@@ -7,6 +7,18 @@ fieldset{margin-top:14px;border:1px solid #e5e7eb;border-radius:8px}
 button{margin-top:18px;padding:9px 20px;background:#2563eb;color:#fff;border:0;border-radius:6px;cursor:pointer}
 #status{margin-left:12px;color:#059669}
 .hint{color:#6b7280;font-size:12px;font-weight:400}
+#history .hrow{display:flex;align-items:center;gap:8px;padding:6px 0;border-bottom:1px solid #f3f4f6;font-size:13px}
+#history .hrow:last-child{border-bottom:0}
+#history .htag{flex:none;padding:1px 6px;border-radius:4px;font-size:11px;color:#fff;background:#2563eb}
+#history .htag.mm{background:#7c3aed}
+#history .htag.src{background:#6b7280}
+#history .htitle{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#history .htitle a{color:#111;text-decoration:none}
+#history .htitle a:hover{text-decoration:underline}
+#history .hmeta{flex:none;color:#9ca3af;font-size:12px}
+#history .hdel{flex:none;margin:0;padding:2px 8px;background:#fff;color:#dc2626;border:1px solid #fecaca;border-radius:4px;font-size:12px}
+#history .hdel:hover{background:#fef2f2}
+#history .empty{color:#9ca3af;padding:8px 0}
 </style></head><body>
 <h1>视频总结 · 设置</h1>
 <fieldset><legend>模型来源</legend>
@@ -34,4 +46,7 @@ button{margin-top:18px;padding:9px 20px;background:#2563eb;color:#fff;border:0;b
 <button id="save">保存</button>
 <button id="clearCache" style="background:#6b7280">清除总结缓存</button><span id="status"></span>
 <p class="hint">总结内容与视频不符时可尝试清除缓存后重新生成。</p>
+<fieldset><legend>总结历史</legend>
+<div id="history"><p class="empty">加载中…</p></div>
+</fieldset>
 <script type="module" src="./main.ts"></script></body></html>

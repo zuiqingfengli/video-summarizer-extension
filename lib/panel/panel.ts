@@ -1,6 +1,7 @@
 import { browser } from 'wxt/browser';
 import { renderMindmapHtml, renderSummaryHtml, escapeHtml } from './render';
-import type { AskResponse, ExportResponse, MindmapResponse, SummarizeResponse } from '../summarize-service';
+import type { AskResponse, ExportResponse, MindmapResponse, ShareResponse, SummarizeResponse } from '../summarize-service';
+import type { CaptionTrack } from '../extractors/youtube';
 
 type SettingsResponse = { ok?: boolean; settings?: { panelDefaultOpen?: boolean } };
 
@@ -37,6 +38,7 @@ const CSS = `
 .vs-qa-a{margin:0;white-space:pre-wrap;color:#333}
 .vs-notice{display:flex;justify-content:space-between;align-items:center;gap:8px;background:#fef3c7;color:#92400e;padding:6px 10px;border-radius:6px;margin-bottom:8px;font-size:12px}
 .vs-notice a{color:#92400e;text-decoration:underline;cursor:pointer;white-space:nowrap}
+.vs-track{width:100%;padding:5px 8px;border:1px solid #d1d5db;border-radius:6px;background:#fff;font:inherit;margin-bottom:6px}
 .vs-back{color:#2563eb;display:inline-block;margin-bottom:8px}
 .vs-mm ul{margin:4px 0 4px 2px;padding-left:16px;border-left:1px solid #e5e7eb}
 .vs-mm li{margin:3px 0}
@@ -55,8 +57,12 @@ export class SummaryPanel {
   private expInFlight = false;   // EXPORT 在飞
   private qaInFlight = false;    // ASK_VIDEO 在飞
   private destroyed = false;
+  private tracks: CaptionTrack[] = [];
 
-  constructor(private getPayload: () => Promise<any>) {
+  constructor(
+    private getPayload: (pickedTrack?: CaptionTrack) => Promise<any>,
+    private getTracks?: () => Promise<CaptionTrack[]>,
+  ) {
     this.root = document.createElement('div');
     this.shadow = this.root.attachShadow({ mode: 'closed' }); // closed：防页面脚本合成点击触发付费调用
     const style = document.createElement('style');
@@ -93,12 +99,14 @@ export class SummaryPanel {
     p.innerHTML = `<div class="vs-head"><span>视频总结</span><button class="vs-close">✕</button></div>
       <div class="vs-body"><div class="vs-summary-view"></div><div class="vs-mindmap-view" hidden></div></div>
       <div class="vs-qa"><input class="vs-qa-input" placeholder="问这个视频…"/><button class="vs-qa-send">提问</button></div>
-      <div class="vs-actions"><button class="vs-regen">重新生成</button><button class="vs-mindmap">思维导图</button><button class="vs-exp-md">导出MD</button><button class="vs-exp-srt">导出字幕</button><button class="vs-settings">设置</button></div>`;
+      <div class="vs-actions"><select class="vs-track" hidden></select><button class="vs-regen">重新生成</button><button class="vs-mindmap">思维导图</button><button class="vs-exp-md">导出MD</button><button class="vs-copy-md">复制MD</button><button class="vs-exp-srt">导出字幕</button><button class="vs-share">分享</button><button class="vs-settings">设置</button></div>`;
     this.shadow.appendChild(p);
     p.querySelector('.vs-close')!.addEventListener('click', () => { p.remove(); this.renderFab(); });
     p.querySelector('.vs-regen')!.addEventListener('click', () => void this.summarize(true));
     p.querySelector('.vs-mindmap')!.addEventListener('click', () => void this.showMindmap());
     p.querySelector('.vs-exp-md')!.addEventListener('click', () => void this.exportKind('md'));
+    p.querySelector('.vs-copy-md')!.addEventListener('click', () => void this.copyMd());
+    p.querySelector('.vs-share')!.addEventListener('click', () => void this.share());
     p.querySelector('.vs-exp-srt')!.addEventListener('click', () => void this.exportKind('srt'));
     p.querySelector('.vs-settings')!.addEventListener('click', () => {
       browser.runtime.sendMessage({ type: 'OPEN_OPTIONS' }).catch(() => {});
@@ -108,6 +116,31 @@ export class SummaryPanel {
       // isComposing：中文输入法组词中按 Enter 是上屏候选词，不应触发提交
       if (e.key === 'Enter' && !e.isComposing) void this.ask();
     });
+    void this.loadTracks();
+  }
+
+  // 用户显式选轨（'auto' 或缺省 → undefined 走语言偏好）；多轨视频才有此下拉
+  private pickedTrack(): CaptionTrack | undefined {
+    const sel = this.shadow.querySelector<HTMLSelectElement>('.vs-track');
+    const i = Number(sel?.value);
+    return Number.isInteger(i) && i >= 0 ? this.tracks[i] : undefined;
+  }
+
+  // 惰性加载字幕轨列表——>1 轨才显示下拉；加载失败静默隐藏（B站无此能力也不显示）
+  private async loadTracks() {
+    if (!this.getTracks) return;
+    try {
+      const tracks = await this.getTracks();
+      if (this.destroyed || !Array.isArray(tracks) || tracks.length < 2) return;
+      const sel = this.shadow.querySelector<HTMLSelectElement>('.vs-track');
+      if (!sel) return;
+      this.tracks = tracks;
+      const label = (t: CaptionTrack) =>
+        `${t.languageCode ?? '?'}${t.kind === 'asr' ? '（自动生成）' : ''}${t.name ? ` ${t.name}` : ''}`;
+      sel.innerHTML = `<option value="-1">字幕轨：自动（按总结语言）</option>` +
+        tracks.map((t, i) => `<option value="${i}">${escapeHtml(label(t))}</option>`).join('');
+      sel.hidden = false;
+    } catch {}
   }
 
   destroy() {
@@ -172,7 +205,7 @@ export class SummaryPanel {
     this.setBtnDisabled('.vs-regen', true);
     this.showLoading();
     try {
-      const payload = await this.getPayload();
+      const payload = await this.getPayload(this.pickedTrack());
       const res = await browser.runtime.sendMessage({ type: 'SUMMARIZE', regenerate, ...payload }) as SummarizeResponse | undefined;
       if (this.destroyed) return;
       const sv = this.summaryView();
@@ -228,7 +261,7 @@ export class SummaryPanel {
     mv.innerHTML = '<p>正在生成思维导图…</p>';
     this.showView('mindmap');
     try {
-      const payload = await this.getPayload();
+      const payload = await this.getPayload(this.pickedTrack());
       const res = await browser.runtime.sendMessage({ type: 'MINDMAP', ...payload }) as MindmapResponse | undefined;
       if (this.destroyed) return;
       const v = this.mindmapView();
@@ -271,7 +304,7 @@ export class SummaryPanel {
     this.setBtnDisabled('.vs-exp-md', true);
     this.setBtnDisabled('.vs-exp-srt', true);
     try {
-      const payload = await this.getPayload();
+      const payload = await this.getPayload(this.pickedTrack());
       const res = await browser.runtime.sendMessage({ type: 'EXPORT', kind, ...payload }) as ExportResponse | undefined;
       if (this.destroyed) return;
       if (res?.ok) {
@@ -287,6 +320,68 @@ export class SummaryPanel {
       this.expInFlight = false;
       this.setBtnDisabled('.vs-exp-md', false);
       this.setBtnDisabled('.vs-exp-srt', false);
+    }
+  }
+
+  // 复制 Markdown：复用 EXPORT md 内容写剪贴板——Obsidian/Notion 原生支持 MD 粘贴
+  private async copyMd() {
+    if (this.destroyed || this.expInFlight) return;
+    this.expInFlight = true;
+    try {
+      const payload = await this.getPayload(this.pickedTrack());
+      const res = await browser.runtime.sendMessage({ type: 'EXPORT', kind: 'md', ...payload }) as ExportResponse | undefined;
+      if (this.destroyed) return;
+      if (res?.ok) {
+        await this.copyText(res.content);
+        this.showNotice('已复制 Markdown，可直接粘贴到 Obsidian / Notion');
+      } else {
+        this.showNotice(res?.message ?? '导出失败', () => void this.copyMd());
+      }
+    } catch (e: any) {
+      if (this.destroyed) return;
+      if (this.isDeadContext(e)) { this.showContextInvalidated(); return; }
+      this.showNotice(String(e?.message ?? e), () => void this.copyMd());
+    } finally {
+      this.expInFlight = false;
+    }
+  }
+
+  // 分享：SW 端发 telegra.ph 匿名页，回链复制进剪贴板
+  private async share() {
+    if (this.destroyed || this.expInFlight) return;
+    this.expInFlight = true;
+    try {
+      const payload = await this.getPayload(this.pickedTrack());
+      const res = await browser.runtime.sendMessage({ type: 'SHARE', ...payload }) as ShareResponse | undefined;
+      if (this.destroyed) return;
+      if (res?.ok) {
+        await this.copyText(res.url);
+        this.showNotice('分享链接已复制到剪贴板');
+      } else {
+        this.showNotice(res?.message ?? '分享失败', () => void this.share());
+      }
+    } catch (e: any) {
+      if (this.destroyed) return;
+      if (this.isDeadContext(e)) { this.showContextInvalidated(); return; }
+      this.showNotice(String(e?.message ?? e), () => void this.share());
+    } finally {
+      this.expInFlight = false;
+    }
+  }
+
+  // clipboard API 需 secure context + 焦点；失败退回 textarea+execCommand
+  private async copyText(text: string) {
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      ta.remove();
     }
   }
 
@@ -351,7 +446,7 @@ export class SummaryPanel {
 
   private async sendQuestion(q: string, item: HTMLElement) {
     try {
-      const payload = await this.getPayload();
+      const payload = await this.getPayload(this.pickedTrack());
       const res = await browser.runtime.sendMessage({ type: 'ASK_VIDEO', question: q, ...payload }) as AskResponse | undefined;
       // item.isConnected：等待期间总结视图被重渲（如重新生成）则结果无处安放，丢弃
       if (this.destroyed || !item.isConnected) return;

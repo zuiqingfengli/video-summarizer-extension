@@ -1,5 +1,5 @@
 import { browser } from 'wxt/browser';
-import type { MindmapNode, Settings, Summary, TranscriptResult, VideoRef } from './types';
+import type { CacheMeta, MindmapNode, Settings, Summary, TranscriptResult, VideoRef } from './types';
 import { VideoSummaryError } from './types';
 import { getSettings } from './settings';
 import { cacheKey, getCached, setCached } from './cache';
@@ -11,11 +11,14 @@ import { formatSegments } from './summarize/transcript';
 import { buildQaPrompt } from './summarize/qa-prompt';
 import { generateMindmap } from './summarize/mindmap';
 import { buildMarkdown, buildSrt, exportFilename } from './export';
+import { shareSummaryToTelegraph } from './share';
 import { getTranscript, putTranscript, transcriptKey, videoStoreId } from './transcript-store';
+import { videoUrl } from './history';
 
 export interface SummarizeRequest extends VideoRef {
   regenerate?: boolean;
   tracks?: CaptionTrack[];   // YouTube: content script 已从页面收集
+  pickedTrack?: CaptionTrack; // 面板用户显式选择的字幕轨
 }
 export type SummarizeResponse =
   | { ok: true; summary: Summary; title?: string; debug?: string; fromCache?: boolean }
@@ -45,7 +48,7 @@ export const defaultFetchTranscript: Deps['fetchTranscript'] = async (req, setti
       };
     }
     try {
-      return await fetchYouTubeTranscript(req.videoId, req.title ?? '', req.tracks ?? [], settings.summaryLanguage);
+      return await fetchYouTubeTranscript(req.videoId, req.title ?? '', req.tracks ?? [], settings.summaryLanguage, fetch, req.pickedTrack);
     } catch (e: any) {
       // 页面侧抓取细节附带上报：定位 timedtext 到底返回了什么
       if (e instanceof VideoSummaryError && req.capFetchError) {
@@ -87,8 +90,8 @@ export async function handleSummarize(req: SummarizeRequest, deps?: Partial<Deps
       provider: hint.provider, model: hint.model, lang: settings.summaryLanguage,
     });
     if (!req.regenerate) {
-      const hit = await getCached(key, d.storage);
-      if (hit) return { ok: true, summary: hit, title: req.title, debug: `cache:${key}`, fromCache: true };
+      const hit = await getCached<Summary & CacheMeta>(key, d.storage);
+      if (hit) return { ok: true, summary: hit, title: req.title ?? hit._title, debug: `cache:${key}`, fromCache: true };
     }
     const provider = await d.resolveProvider(settings);
     const transcript = await d.fetchTranscript(req, settings);
@@ -97,11 +100,18 @@ export async function handleSummarize(req: SummarizeRequest, deps?: Partial<Deps
     putTranscript(transcriptKey(req.source, req.videoId, req.cid, req.p), transcript);
     // 降级结果（rawText）可能是瞬时故障导致，不缓存——下次打开应重试
     // setCached 失败（配额满/序列化错误）不应把成功结果变成报错
-    if (!summary.rawText) await setCached(key, summary, d.storage).catch(() => {});
+    const title = transcript.title || req.title;
+    if (!summary.rawText) {
+      // 顺带写展示元数据：历史页按 _title/_url 渲染，不从键反推
+      await setCached(key, {
+        ...summary, _title: title, _source: req.source, _vid: vid,
+        _url: videoUrl(req.source, req.videoId, req.p),
+      }, d.storage).catch(() => {});
+    }
     // transcript.title 是服务端返回的标题（B站为 player/v2 数据）——若真拿错视频会暴露；
     // 为空时退回请求携带的页面标题
     const debug = `req cid=${req.cid ?? 'viewAPI'} p=${req.p ?? 1} | vid=${req.videoId} | ${transcript.trackKind}/${transcript.language ?? '-'} ${transcript.segments.length}段`;
-    return { ok: true, summary, title: transcript.title || req.title, debug };
+    return { ok: true, summary, title, debug };
   } catch (e: any) {
     return errorResult(e);
   }
@@ -168,6 +178,10 @@ export async function handleMindmap(req: MindmapRequest, deps?: Partial<Deps>): 
     }, 'mm');
     const hit = await getCached<MindmapNode>(key, d.storage);
     if (hit) return { ok: true, mindmap: hit, fromCache: true };
+    const mmMeta = {
+      _title: req.title, _source: req.source, _vid: vid,
+      _url: videoUrl(req.source, req.videoId, req.p),
+    };
     // transcript 与 handleAsk 同策略：store hit 直接用，miss 回源并写回 store
     const tkey = transcriptKey(req.source, req.videoId, req.cid, req.p);
     let transcript = getTranscript(tkey);
@@ -182,8 +196,8 @@ export async function handleMindmap(req: MindmapRequest, deps?: Partial<Deps>): 
     }
     const provider = await d.resolveProvider(settings);
     const mindmap = await generateMindmap(provider, context, lang);
-    // setCached 失败不应把成功结果变成报错
-    await setCached(key, mindmap, d.storage).catch(() => {});
+    // setCached 失败不应把成功结果变成报错；顺带写展示元数据供历史页
+    await setCached(key, { ...mindmap, ...mmMeta }, d.storage).catch(() => {});
     return { ok: true, mindmap };
   } catch (e: any) {
     return errorResult(e);
@@ -226,13 +240,38 @@ export async function handleExport(req: ExportRequest, deps?: Partial<Deps>): Pr
       source: req.source, videoId: vid,
       provider: hint.provider, model: hint.model, lang: settings.summaryLanguage,
     });
-    const summary = await getCached(key, d.storage);
+    const summary = await getCached<Summary & CacheMeta>(key, d.storage);
     if (!summary) return { ok: false, code: 'FETCH_FAILED', message: '请先生成总结' };
-    const url = req.source === 'youtube'
-      ? `https://www.youtube.com/watch?v=${req.videoId}`
-      : `https://www.bilibili.com/video/${req.videoId}`;
-    const title = req.title || getTranscript(transcriptKey(req.source, req.videoId, req.cid, req.p))?.title || req.videoId;
+    const url = summary._url || videoUrl(req.source, req.videoId, req.p);
+    const title = req.title || summary._title || getTranscript(transcriptKey(req.source, req.videoId, req.cid, req.p))?.title || req.videoId;
     return { ok: true, filename: exportFilename(vid, 'md'), content: buildMarkdown(summary, { title, url }) };
+  } catch (e: any) {
+    return errorResult(e);
+  }
+}
+
+export interface ShareRequest extends VideoRef {}
+export type ShareResponse =
+  | { ok: true; url: string }
+  | { ok: false; code: string; message: string };
+
+// 分享：复用已缓存的总结发布 Telegraph 匿名页——不上传 transcript，不含 provider/key 信息
+export async function handleShare(req: ShareRequest, deps?: Partial<Deps>): Promise<ShareResponse> {
+  const d = buildDeps(deps);
+  try {
+    const settings = await d.getSettings();
+    const hint = providerKeyHint(settings);
+    const vid = videoStoreId(req.source, req.videoId, req.cid, req.p);
+    const key = cacheKey({
+      source: req.source, videoId: vid,
+      provider: hint.provider, model: hint.model, lang: settings.summaryLanguage,
+    });
+    const summary = await getCached<Summary & CacheMeta>(key, d.storage);
+    if (!summary) return { ok: false, code: 'FETCH_FAILED', message: '请先生成总结' };
+    const url = summary._url || videoUrl(req.source, req.videoId, req.p);
+    const title = req.title || summary._title || req.videoId;
+    const link = await shareSummaryToTelegraph(summary, title, url, d.storage);
+    return { ok: true, url: link };
   } catch (e: any) {
     return errorResult(e);
   }

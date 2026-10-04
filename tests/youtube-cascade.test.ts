@@ -167,6 +167,38 @@ describe('fetchYoutubeCaptions cascade', () => {
     expect(f.mock.calls.filter(([u]: any) => String(u).includes('youtubei'))).toHaveLength(0);
   });
 
+  it('pickedTrack 优先于语言偏好自动选择', async () => {
+    const zhTrack = { baseUrl: 'https://www.youtube.com/api/timedtext?v=V&lang=zh', languageCode: 'zh-CN' };
+    const pr2 = pr({
+      captions: { playerCaptionsTracklistRenderer: { captionTracks: [track, zhTrack] } },
+    });
+    const f = vi.fn(async (u: any) =>
+      String(u).includes('lang=zh') ? res(true, json3Body) : res(true, ''));
+    // lang='en' 会自动选 en 轨，pickedTrack=zh 应覆盖
+    const r = await fetchYoutubeCaptions('V', pr2, 'en', deps({ fetch: f as any }), zhTrack);
+    expect(r.segments).toHaveLength(1);
+    expect(r.track).toEqual(zhTrack);
+    expect(String(f.mock.calls[0][0])).toContain('lang=zh');
+  });
+
+  it('pickedTrack 的 languageCode 贯穿客户端轮换选择', async () => {
+    const zhTrack = { baseUrl: 'https://t/zh', languageCode: 'zh-CN' };
+    const droidPr = { captions: { playerCaptionsTracklistRenderer: { captionTracks: [
+      { baseUrl: 'https://t/en', languageCode: 'en' },
+      { baseUrl: 'https://t/zh', languageCode: 'zh-CN' },
+    ] } } };
+    const f = vi.fn(async (u: any) => {
+      const us = String(u);
+      if (us.includes('timedtext')) return res(true, '');
+      if (us.includes('/player?')) return res(true, droidPr);
+      if (us === 'https://t/zh?fmt=json3') return res(true, json3Body);
+      return res(false, '', 404);
+    });
+    const r = await fetchYoutubeCaptions('V', pr(), 'en', deps({ fetch: f as any }), zhTrack);
+    expect(r.segments).toHaveLength(1);
+    expect(r.track?.languageCode).toBe('zh-CN');
+  });
+
   it('无字幕轨 → 直接进入后续路径', async () => {
     const f = vi.fn(async () => res(true, ''));
     const r = await fetchYoutubeCaptions('V', { videoDetails: { videoId: 'V' } }, 'en', deps({ fetch: f as any }));

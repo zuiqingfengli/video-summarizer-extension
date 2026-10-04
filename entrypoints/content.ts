@@ -35,8 +35,17 @@ export default defineContentScript({
       } catch { return undefined; }
     };
 
+    // 轻量轨列表探针：只取轨道不抓字幕，供面板下拉选择（B站轨在 SW 侧解析，不列）
+    const getTracks = async () => {
+      if (!isYoutube) return [];
+      const pr = await probePage<any>(
+        'document.querySelector("#movie_player")?.getPlayerResponse?.() ?? window.ytInitialPlayerResponse'
+      );
+      return getCaptionTracks(pr);
+    };
+
     // payload 在 summarize 时惰性收集：SPA 切换视频后 tracks/cid 取当前页最新值
-    const getPayload = async () => {
+    const getPayload = async (pickedTrack?: import('../lib/extractors/youtube').CaptionTrack) => {
       if (isYoutube) {
         const videoId = new URLSearchParams(location.search).get('v') ?? '';
         let pr = await probePage<any>(
@@ -87,9 +96,9 @@ export default defineContentScript({
           timedtextUrls,
           borrowPlayerCaptions,
           buildTag: `b${__BUILD_TS__}`,
-        });
+        }, pickedTrack);
         return {
-          source: 'youtube', videoId, title, tracks, segments, capFetchError,
+          source: 'youtube', videoId, title, tracks, segments, capFetchError, pickedTrack,
           trackKind: track?.kind === 'asr' ? 'auto' : 'uploaded',
           language: track?.languageCode,
         };
@@ -120,7 +129,7 @@ export default defineContentScript({
       if (videoId === currentVideoId) return;
       currentVideoId = videoId;
       panel?.destroy();
-      panel = videoId ? new SummaryPanel(getPayload) : null;
+      panel = videoId ? new SummaryPanel(getPayload, getTracks) : null;
     };
 
     // SPA 导航：YouTube 有 yt-navigate-finish；B站无可靠事件，用轮询兜底

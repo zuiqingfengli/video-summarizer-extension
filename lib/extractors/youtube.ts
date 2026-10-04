@@ -135,9 +135,10 @@ export function parseGetTranscript(j: any): TranscriptSegment[] {
 
 export async function fetchYouTubeTranscript(
   videoId: string, title: string, tracks: CaptionTrack[], prefLang?: string,
-  fetcher: typeof fetch = fetch,
+  fetcher: typeof fetch = fetch, pickedTrack?: CaptionTrack,
 ): Promise<TranscriptResult> {
-  const track = pickTrack(tracks, prefLang);
+  // pickedTrack：面板用户显式选轨优先于语言偏好自动选择
+  const track = pickedTrack ?? pickTrack(tracks, prefLang);
   if (!track) throw new VideoSummaryError('NO_CAPTIONS', '该视频没有可用字幕');
   const res = await fetcher(json3Url(track.baseUrl));
   if (!res.ok) throw new VideoSummaryError('FETCH_FAILED', `字幕请求失败 ${res.status}`);

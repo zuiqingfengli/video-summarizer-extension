@@ -84,6 +84,17 @@ describe('handleSummarize', () => {
   });
 });
 
+  it('缓存值附带历史页元数据（_title/_source/_vid/_url）', async () => {
+    const storage = fakeStorage();
+    const d = deps({ storage });
+    await handleSummarize({ source: 'bilibili', videoId: 'BV1', cid: 42, p: 2, title: 'P2标题' }, d);
+    const all = await storage.get(null);
+    const entry = Object.values(all).find((v: any) => v?._vid === 'BV1-c42') as any;
+    expect(entry._title).toBe('T'); // transcript.title 优先于 req.title
+    expect(entry._source).toBe('bilibili');
+    expect(entry._url).toBe('https://www.bilibili.com/video/BV1?p=2');
+  });
+
 describe('defaultFetchTranscript', () => {
   afterEach(() => vi.unstubAllGlobals());
 
