@@ -111,9 +111,16 @@ export class SummaryPanel {
     style.textContent = CSS;
     this.shadow.appendChild(style);
     document.documentElement.appendChild(this.root);
+    // 全屏时整个宿主隐藏（面板+FAB），退出全屏自动恢复；YouTube/B站/播放器全屏通用
+    document.addEventListener('fullscreenchange', this.onFullscreenChange);
+    this.onFullscreenChange();
     this.renderFab();
     void this.maybeAutoOpen();
   }
+
+  private onFullscreenChange = () => {
+    this.root.style.display = document.fullscreenElement ? 'none' : '';
+  };
 
   // panelDefaultOpen 设置：自动展开并总结。best-effort——读设置失败不阻塞 FAB 手动路径。
   private async maybeAutoOpen() {
@@ -136,6 +143,7 @@ export class SummaryPanel {
 
   private open() {
     if (this.shadow.querySelector('.vs-panel')) return; // 已打开（含 autoOpen 与点击竞态）
+    if (document.fullscreenElement) return;           // 全屏中不展开（FAB 此时也已隐藏）
     this.shadow.querySelector('.vs-fab')?.remove();
     const p = document.createElement('div');
     p.className = 'vs-panel';
@@ -201,6 +209,7 @@ export class SummaryPanel {
 
   destroy() {
     this.destroyed = true;
+    document.removeEventListener('fullscreenchange', this.onFullscreenChange);
     this.root.remove();
   }
 
