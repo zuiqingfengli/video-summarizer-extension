@@ -182,22 +182,21 @@ export async function handleExport(req: ExportRequest, deps?: Partial<Deps>): Pr
   const d = buildDeps(deps);
   try {
     const settings = await d.getSettings();
-    // transcript 与 handleAsk 同策略：store hit 直接用，miss 回源并写回 store
-    // （导出不调 LLM，省一次 resolveProvider；srt 直接用，md 取 title 兜底）
-    const tkey = transcriptKey(req.source, req.videoId, req.cid);
-    let transcript = getTranscript(tkey);
-    if (!transcript) {
-      transcript = await d.fetchTranscript(req, settings);
-      if (transcript.segments.length) putTranscript(tkey, transcript);
-    }
     // B站分 P 文件名并入 cid，与缓存键 vid 推导一致
     const vid = videoStoreId(req.source, req.videoId, req.cid);
     if (req.kind === 'srt') {
+      // transcript：store hit 直接用，miss 回源并写回 store（导出不调 LLM）
+      const tkey = transcriptKey(req.source, req.videoId, req.cid);
+      let transcript = getTranscript(tkey);
+      if (!transcript) {
+        transcript = await d.fetchTranscript(req, settings);
+        if (transcript.segments.length) putTranscript(tkey, transcript);
+      }
       if (!transcript.segments.length) throw new VideoSummaryError('NO_CAPTIONS', '字幕内容为空');
       return { ok: true, filename: exportFilename(vid, 'srt'), content: buildSrt(transcript.segments) };
     }
-    // md：P2 简化——只导出已生成的总结，不现场调 LLM。
-    // 缓存键推导与 handleSummarize 完全相同（sum: 前缀 + vid + providerKeyHint），命中才导出
+    // md：P2 简化——只导出已生成的总结，不现场调 LLM，也不依赖 transcript
+    // （总结已缓存时，字幕回源失败不该阻断导出）
     const hint = providerKeyHint(settings);
     const key = cacheKey({
       source: req.source, videoId: vid,
@@ -208,7 +207,7 @@ export async function handleExport(req: ExportRequest, deps?: Partial<Deps>): Pr
     const url = req.source === 'youtube'
       ? `https://www.youtube.com/watch?v=${req.videoId}`
       : `https://www.bilibili.com/video/${req.videoId}`;
-    const title = req.title || transcript.title || req.videoId;
+    const title = req.title || getTranscript(transcriptKey(req.source, req.videoId, req.cid))?.title || req.videoId;
     return { ok: true, filename: exportFilename(vid, 'md'), content: buildMarkdown(summary, { title, url }) };
   } catch (e: any) {
     return errorResult(e);
