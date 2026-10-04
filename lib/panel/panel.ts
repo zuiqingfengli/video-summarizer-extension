@@ -73,6 +73,7 @@ const CSS = `
 .vs-cc-search{position:sticky;top:-14px;z-index:2;width:100%;padding:7px 10px;margin-bottom:6px;border:1px solid var(--border);border-radius:8px;background:var(--bg);color:var(--fg);font:inherit;font-size:12px}
 .vs-cc-search:focus{outline:none;border-color:var(--accent)}
 .vs-cc-row{display:flex;gap:8px;width:100%;text-align:left;border:0;border-radius:8px;background:none;padding:5px 6px;cursor:pointer;font:inherit;color:var(--fg);transition:background .15s}
+.vs-cc-row[hidden]{display:none}
 .vs-cc-row:hover{background:var(--hover)}
 .vs-cc-text{flex:1;min-width:0}
 .vs-notice{display:flex;justify-content:space-between;align-items:center;gap:8px;background:var(--notice-bg);color:var(--notice-fg);padding:7px 10px;border-radius:8px;margin-bottom:10px;font-size:12px}
