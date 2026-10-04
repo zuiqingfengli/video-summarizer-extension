@@ -30,6 +30,14 @@ export default defineBackground(() => {
             await browser.runtime.openOptionsPage();
             sendResponse({ ok: true });
             break;
+          case 'CLEAR_CACHE': {
+            // 只清 sum:/mm: 前缀的缓存键，保留 settings 等非缓存数据
+            const all = await browser.storage.local.get(null);
+            const keys = Object.keys(all).filter(k => k.startsWith('sum:') || k.startsWith('mm:'));
+            if (keys.length) await browser.storage.local.remove(keys);
+            sendResponse({ ok: true, cleared: keys.length });
+            break;
+          }
           case 'SAVE_SETTINGS':
             // 注意：permissions.request 不能在 service worker 中调用（Chrome 要求
             // 用户手势上下文的扩展页面）。origin 权限申请由 options 页在保存按钮

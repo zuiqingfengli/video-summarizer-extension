@@ -63,4 +63,15 @@ $('save').addEventListener('click', async () => {
   }
 });
 
+$('clearCache').addEventListener('click', async () => {
+  const btn = $('clearCache') as unknown as HTMLButtonElement;
+  btn.disabled = true;
+  try {
+    const res = await browser.runtime.sendMessage({ type: 'CLEAR_CACHE' }) as { ok?: boolean; cleared?: number } | undefined;
+    showStatus(res?.ok ? `已清除 ${res.cleared ?? 0} 条缓存` : '清除失败', res?.ok ? '#059669' : '#dc2626');
+  } finally {
+    btn.disabled = false;
+  }
+});
+
 void load();
