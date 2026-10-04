@@ -116,13 +116,18 @@ export default defineContentScript({
         init = fresh?.videoData?.bvid === videoId ? fresh : null;
       }
       const pages: any[] = init?.videoData?.pages ?? [];
-      // 分P序号：DOM 当前P高亮标记（合集连播/页面内换P可能不同步 URL）> URL ?p > 1
-      const domP = await probePage<any>(
-        `(()=>{const cur=document.querySelector('#multi_page .cur-page,#multi_page li.on,.video-pod__list .video-pod__item--active,.video-pod__item.active');
-        if(!cur)return 0;const list=Array.from(document.querySelectorAll('#multi_page .page-list li,.video-pod__list .video-pod__item'));
-        const i=list.indexOf(cur);return i>=0?i+1:0})()`
-      );
-      const p = Number(domP) || urlP;
+      // 分P序号默认取 URL ?p。仅当确认是多P视频（pages>1）才信 DOM 分P高亮——
+      // 合集列表的 .video-pod 高亮是"合集序号"而非本分P号，错选会拿错分P字幕；
+      // 且必须落在 pages 范围内，越界（如合集序号）退回 URL 值
+      let p = urlP;
+      if (pages.length > 1) {
+        const domP = Number(await probePage<any>(
+          `(()=>{const cur=document.querySelector('#multi_page .cur-page,#multi_page li.on,#multi_page li.cur');
+          if(!cur)return 0;const list=Array.from(document.querySelectorAll('#multi_page li'));
+          const i=list.indexOf(cur);return i>=0?i+1:0})()`
+        ));
+        if (domP >= 1 && domP <= pages.length) p = domP;
+      }
       const cid = pages[p - 1]?.cid ?? init?.videoData?.cid;
       return { source: 'bilibili', videoId, cid, p, title: init?.videoData?.title ?? document.title };
     };

@@ -117,7 +117,8 @@ export async function handleSummarize(req: SummarizeRequest, deps?: Partial<Deps
     }
     // transcript.title 是服务端返回的标题（B站为 player/v2 数据）——若真拿错视频会暴露；
     // 为空时退回请求携带的页面标题
-    const debug = `req cid=${req.cid ?? 'viewAPI'} p=${req.p ?? 1} | vid=${req.videoId} | ${transcript.trackKind}/${transcript.language ?? '-'} ${transcript.segments.length}段`;
+    // 附带字幕归属视频标题——若与页面标题不符说明拿错视频/分P，一眼可诊断
+    const debug = `req cid=${req.cid ?? 'viewAPI'} p=${req.p ?? 1} | vid=${req.videoId} | ${transcript.trackKind}/${transcript.language ?? '-'} ${transcript.segments.length}段 | 「${transcript.title?.slice(0, 18) || '-'}」`;
     return { ok: true, summary, title, debug };
   } catch (e: any) {
     return errorResult(e);
