@@ -114,8 +114,9 @@ function errorResult(e: any): { ok: false; code: string; message: string } {
   return { ok: false, code, message: String(e?.message ?? e) };
 }
 
-// 缓存模式版本：B站修复前可能写入串P/脏cid内容；v4 冲掉脏 cid 键碰撞写入的污染条目
-const CACHE_SV = 4;
+// 缓存模式版本：B站修复前可能写入串P/脏cid内容；v5 冲掉错分P归属校验缺位期间
+// （只验 bvid 验不了同 bvid 下错分P数据）写入的污染条目
+const CACHE_SV = 5;
 const cacheTrusted = (hit: CacheMeta | null, source: string) =>
   !!hit?._vid && (source !== 'bilibili' || hit._sv === CACHE_SV);
 

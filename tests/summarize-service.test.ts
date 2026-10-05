@@ -106,7 +106,7 @@ describe('handleSummarize', () => {
     expect(d.fetchTranscript).toHaveBeenCalledTimes(1);
     const entry = (await storage.get('sum:bilibili:BV1-c100:nano:nano:zh'))['sum:bilibili:BV1-c100:nano:nano:zh'];
     expect(entry.tldr).toBe('T');
-    expect(entry._sv).toBe(4); // 重写为新版本
+    expect(entry._sv).toBe(5); // 重写为新版本
   });
   it('youtube：有 _vid 的条目仍正常命中（不波及无辜缓存）', async () => {
     const storage = fakeStorage();
@@ -119,7 +119,7 @@ describe('handleSummarize', () => {
   it('bilibili：脏 cid 经 canonicalize 重写为权威值 → 不命中别的分P缓存', async () => {
     const storage = fakeStorage();
     // offer 分P 的缓存已存在——脏 cid 若进缓存键会把它当命中串过来
-    await storage.set({ 'sum:bilibili:BV1-c999:nano:nano:zh': { tldr: 'OFFER内容', keyPoints: [], chapters: [], _vid: 'BV1-c999', _sv: 4, _cachedAt: Date.now() } });
+    await storage.set({ 'sum:bilibili:BV1-c999:nano:nano:zh': { tldr: 'OFFER内容', keyPoints: [], chapters: [], _vid: 'BV1-c999', _sv: 5, _cachedAt: Date.now() } });
     const canonicalize = vi.fn(async (r: any) =>
       r.source === 'bilibili' ? { ...r, cid: 42, p: 1 } : r);
     const d = deps({ storage, canonicalize });

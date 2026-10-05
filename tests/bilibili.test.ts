@@ -190,6 +190,25 @@ describe('fetchBilibiliTranscript', () => {
     });
     await expectErr(fetchBilibiliTranscript('BV1', 999, fetcher as any), 'FETCH_FAILED', '分P数据异常');
   });
+
+  it('同 bvid 但 cid 回显不符（错分P数据）→ 按 view API 重解析重试', async () => {
+    // 多P视频所有分P共享同一 bvid——只验 bvid 拦不住错分P数据，必须验 cid 回显：
+    // 请求 cid=999 但响应数据归属 cid=888（无效 cid 被服务端解析到别的分P）
+    const wrongPart = { code: 0, data: { bvid: 'BV1', cid: 888, title: '别的分P', subtitle: { subtitles: [{ lan: 'zh', subtitle_url: '//a/w.json' }] } } };
+    const right = { code: 0, data: { bvid: 'BV1', cid: 42, title: 'T', subtitle: { subtitles: [{ lan: 'zh', subtitle_url: '//a/b.json' }] } } };
+    const fetcher = vi.fn(async (url: string) => {
+      if (url.includes('cid=999')) return { ok: true, json: async () => wrongPart };
+      if (url.includes('/web-interface/view')) {
+        return { ok: true, json: async () => ({ code: 0, data: { pages: [{ cid: 42 }] } }) };
+      }
+      if (url.includes('cid=42')) return { ok: true, json: async () => right };
+      if (url === 'https://a/b.json') return { ok: true, json: async () => ({ body: [{ from: 0, to: 1, content: 'hi' }] }) };
+      throw new Error(`unexpected url: ${url}`);
+    });
+    const t = await fetchBilibiliTranscript('BV1', 999, fetcher as any, 1);
+    expect(t.title).toBe('T');
+    expect(t.resolvedCid).toBe(42);
+  });
 });
 
 describe('resolveBilibiliCid', () => {
@@ -286,5 +305,16 @@ describe('resolveBilibiliPage', () => {
     const pg = await resolveBilibiliPage('BV9', 2, fetcher as any, '完全无关的标题');
     expect(pg.cid).toBe(22);
     expect(pg.p).toBe(2);
+  });
+
+  it('短分P名不得劫持标题匹配——"8日"类短名误中长标题片段', async () => {
+    // 页面标题"…8日真实观察"包含"8日"，若短名也参与互含会被 P2「8日」劫持
+    const fetcher = vi.fn(async () => viewResp([
+      { cid: 11, part: '格鲁吉亚免签国完整行程' },
+      { cid: 22, part: '8日' },
+    ]));
+    const pg = await resolveBilibiliPage('BV9', 1, fetcher as any, '格鲁吉亚免签国但完全超出预期8日真实观察');
+    expect(pg.cid).toBe(11);
+    expect(pg.p).toBe(1);
   });
 });

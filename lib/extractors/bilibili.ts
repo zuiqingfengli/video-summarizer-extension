@@ -75,12 +75,12 @@ export async function resolveBilibiliPage(
   let pick = p >= 1 && p <= pages.length ? Math.floor(p) - 1 : 0;
   const t = normTitle(expectedTitle);
   if (pages.length > 1 && t) {
+    // 互含匹配要求分P名 ≥4 字符：短名（"8日"/"预告"/"P2"）会误中页面标题里的
+    // 同名片段——"…8日真实观察"会被名为"8日"的分P劫持，解析出错分P的 cid
+    const matchable = (pt: string) => pt.length >= 4 && (t.includes(pt) || pt.includes(t));
     const part = normTitle(pages[pick]?.part);
-    if (!part || !(t.includes(part) || part.includes(t))) {
-      const mi = pages.findIndex(pg => {
-        const pt = normTitle(pg?.part);
-        return !!pt && (t.includes(pt) || pt.includes(t));
-      });
+    if (!part || !matchable(part)) {
+      const mi = pages.findIndex(pg => matchable(normTitle(pg?.part)));
       if (mi >= 0) pick = mi;
       else console.warn(`[vs-bili] 分P标题校验失败：P${pick + 1}「${pages[pick]?.part ?? ''}」与页面标题不符且无匹配，沿用`);
     }
@@ -120,21 +120,28 @@ async function fetchPlayerV2Data(bvid: string, cid: number, fetcher: typeof fetc
 export async function fetchBilibiliTranscript(
   bvid: string, cid: number, fetcher: typeof fetch = fetch, p = 1,
 ): Promise<TranscriptResult> {
-  // 归属校验：传入的 cid 若属于别的视频（脏页面状态/分P错配），player/v2 可能按 cid
-  // 返回那个视频的数据——用响应携带的 bvid 校验，不一致按 view API 权威解析重试一次
+  // 归属校验：响应必须同时匹配请求的 bvid 与 cid——多P视频所有分P共享同一 bvid，
+  // 只验 bvid 拦不住"错分P数据"：player/v2 按 cid 取数，cid 属于别的分P/视频时
+  // 照样返回 data.bvid===本视频的合法数据，字幕整个是错的
+  const wrongOwner = (d: any) =>
+    (d?.bvid && String(d.bvid) !== bvid) || (d?.cid && Number(d.cid) !== cid);
   let data: any = await fetchPlayerV2Data(bvid, cid, fetcher);
-  if (data?.bvid && data.bvid !== bvid) {
+  if (wrongOwner(data)) {
     cid = await resolveBilibiliCid(bvid, p, fetcher);
     data = await fetchPlayerV2Data(bvid, cid, fetcher);
-    if (data?.bvid && data.bvid !== bvid) {
+    if (wrongOwner(data)) {
       throw new VideoSummaryError('FETCH_FAILED', '分P数据异常，请刷新页面重试');
     }
   }
   let subs: any[] = Array.isArray(data?.subtitle?.subtitles) ? data.subtitle.subtitles : [];
   let subUrl = String(subs[0]?.subtitle_url ?? '');
   if (!subs.length || !subUrl) {
-    // 普通 v2 不返回字幕时，走 WBI 签名的 wbi/v2 兜底（AI 字幕常只在该接口返回）
+    // 普通 v2 不返回字幕时，走 WBI 签名的 wbi/v2 兜底（AI 字幕常只在该接口返回）。
+    // WBI 响应同样要做归属校验——签名参数按 cid 取数，错 cid 返回错视频数据
     const wbiData = await fetchWbiPlayerData(bvid, cid, fetcher);
+    if (wbiData && wrongOwner(wbiData)) {
+      throw new VideoSummaryError('FETCH_FAILED', '分P数据异常，请刷新页面重试');
+    }
     const wbiSubs: any[] = Array.isArray(wbiData?.subtitle?.subtitles) ? wbiData.subtitle.subtitles : [];
     const wbiSubUrl = String(wbiSubs[0]?.subtitle_url ?? '');
     if (!wbiSubs.length || !wbiSubUrl) {
