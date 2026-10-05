@@ -19,9 +19,18 @@ export async function summarizeTranscript(
 ): Promise<Summary> {
   if (!t.segments.length) throw new VideoSummaryError('NO_CAPTIONS', '字幕内容为空');
   const { singleCallMax, chunkMax } = { ...DEFAULT_LIMITS, ...limits };
-  // 最终一次调用：有流式实现且上层要了 delta 就走 stream，否则 complete
-  const runFinal = (prompt: Prompt): Promise<string> =>
-    opts.onDelta && provider.stream ? provider.stream(prompt, opts.onDelta) : provider.complete(prompt);
+  // 最终一次调用：有流式实现且上层要了 delta 就走 stream，否则 complete。
+  // 流式是感知增强而非必需——端点不支持/中途断流时静默回退 complete 保住结果
+  const runFinal = async (prompt: Prompt): Promise<string> => {
+    if (opts.onDelta && provider.stream) {
+      try { return await provider.stream(prompt, opts.onDelta); }
+      catch (e) {
+        console.warn('[vs-summarize] 流式调用失败，回退普通调用:', e);
+        return provider.complete(prompt);
+      }
+    }
+    return provider.complete(prompt);
+  };
   const final = (prompt: Prompt, segs: TranscriptSegment[]) =>
     callAndParse(provider, runFinal, prompt, segs, lang);
 
@@ -36,13 +45,22 @@ export async function summarizeTranscript(
     opts.onProgress?.({ stage: 'reduce' });
     return final(buildFinalPrompt(chunks[0].text, lang, opts.customPrompt), t.segments);
   }
-  // notes 分批并发：长视频从 N 次串行降为 N/3 轮；限流 3 防端点/本地模型被打爆
+  // notes 分批并发：长视频从 N 次串行降为 N/3 轮；限流 3 防端点/本地模型被打爆。
+  // allSettled：单块失败（限流/超时）不整盘崩——降级为该块原文截断进 reduce
   const CONCURRENCY = 3;
   const notes: string[] = [];
   for (let i = 0; i < chunks.length; i += CONCURRENCY) {
     const batch = chunks.slice(i, i + CONCURRENCY);
-    notes.push(...await Promise.all(batch.map((c, j) =>
-      provider.complete(buildNotesPrompt(c, i + j + 1, chunks.length, lang)))));
+    const settled = await Promise.allSettled(batch.map((c, j) =>
+      provider.complete(buildNotesPrompt(c, i + j + 1, chunks.length, lang))));
+    for (let k = 0; k < settled.length; k++) {
+      const r = settled[k];
+      if (r.status === 'fulfilled') notes.push(r.value);
+      else {
+        console.warn(`[vs-summarize] 第${i + k + 1}块笔记失败，降级为原文:`, r.reason);
+        notes.push(batch[k].text.slice(0, 3000));
+      }
+    }
     opts.onProgress?.({ stage: 'notes', i: notes.length, n: chunks.length });
   }
   opts.onProgress?.({ stage: 'reduce' });

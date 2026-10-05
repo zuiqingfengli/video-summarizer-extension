@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import {
   extractBvid, parseBilibiliSubtitle, normalizeSubUrl, fetchBilibiliTranscript,
-  resolveBilibiliCid,
+  resolveBilibiliCid, resolveBilibiliPage,
 } from '../lib/extractors/bilibili';
 import { VideoSummaryError, type ErrorCode } from '../lib/types';
 
@@ -230,5 +230,61 @@ describe('resolveBilibiliCid', () => {
   it('empty pages → FETCH_FAILED', async () => {
     const fetcher = vi.fn(async () => viewResp([]));
     await expectErr(resolveBilibiliCid('BV9', 1, fetcher as any), 'FETCH_FAILED');
+  });
+});
+
+describe('resolveBilibiliPage', () => {
+  const viewResp = (pages: any[], title = '整稿标题') => ({
+    ok: true,
+    json: async () => ({ code: 0, data: { title, pages } }),
+  });
+
+  it('view 数据按 bvid+fetcher 缓存：连续解析只打一次 API', async () => {
+    const fetcher = vi.fn(async () => viewResp([{ cid: 11, part: 'P1' }, { cid: 22, part: 'P2' }]));
+    const a = await resolveBilibiliPage('BV9', 1, fetcher as any);
+    const b = await resolveBilibiliPage('BV9', 2, fetcher as any);
+    expect(a.cid).toBe(11);
+    expect(b.cid).toBe(22);
+    expect(fetcher).toHaveBeenCalledTimes(1); // 第二次命中缓存
+  });
+
+  it('并发调用共享同一在飞请求', async () => {
+    const fetcher = vi.fn(async () => viewResp([{ cid: 11 }]));
+    const [a, b] = await Promise.all([
+      resolveBilibiliPage('BV9', 1, fetcher as any),
+      resolveBilibiliPage('BV9', 1, fetcher as any),
+    ]);
+    expect(a.cid).toBe(11);
+    expect(b.cid).toBe(11);
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  });
+
+  it('view 失败不留缓存——下次调用重新请求', async () => {
+    let n = 0;
+    const fetcher = vi.fn(async () => ++n === 1
+      ? { ok: false, status: 412 }
+      : viewResp([{ cid: 55 }]));
+    await expectErr(resolveBilibiliPage('BV9', 1, fetcher as any), 'FETCH_FAILED', '412');
+    await expect(resolveBilibiliPage('BV9', 1, fetcher as any)).resolves.toMatchObject({ cid: 55 });
+    expect(fetcher).toHaveBeenCalledTimes(2);
+  });
+
+  it('多P时 p 与页面标题不符 → 按标题互含纠正分P', async () => {
+    const fetcher = vi.fn(async () => viewResp([
+      { cid: 11, part: 'SEVENTEEN水上乐园' },
+      { cid: 22, part: '小岛经济学 上' },
+    ]));
+    // 请求 p=1 但页面标题明显属于 P2——title match 纠正
+    const pg = await resolveBilibiliPage('BV9', 1, fetcher as any, '小岛经济学 上（完整版）_哔哩哔哩_bilibili');
+    expect(pg.cid).toBe(22);
+    expect(pg.p).toBe(2);
+    expect(pg.partTitle).toBe('小岛经济学 上');
+  });
+
+  it('多P标题都不匹配 → 沿用原 p 不纠正', async () => {
+    const fetcher = vi.fn(async () => viewResp([{ cid: 11, part: 'A' }, { cid: 22, part: 'B' }]));
+    const pg = await resolveBilibiliPage('BV9', 2, fetcher as any, '完全无关的标题');
+    expect(pg.cid).toBe(22);
+    expect(pg.p).toBe(2);
   });
 });

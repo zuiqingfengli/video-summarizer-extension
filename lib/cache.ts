@@ -25,9 +25,18 @@ export async function getCached<T = Summary>(key: string, storage: KVStore = bro
   return v;
 }
 
+// evict 全表扫描 storage.get(null)（会读到 qa: 历史等大块数据）——节流到每
+// EVICT_MIN_INTERVAL 最多一次；WeakMap 按 storage 实例分桶，测试的 fakeStorage 互不干扰
+const EVICT_MIN_INTERVAL = 60_000;
+const lastEvictAt = new WeakMap<object, number>();
+
 export async function setCached<T extends object>(key: string, s: T, storage: KVStore = browser.storage.local) {
   await storage.set({ [key]: { ...s, _cachedAt: Date.now() } });
-  evict(storage).catch(() => {}); // 淘汰失败不阻塞写入
+  const now = Date.now();
+  if (now - (lastEvictAt.get(storage) ?? 0) >= EVICT_MIN_INTERVAL) {
+    lastEvictAt.set(storage, now);
+    evict(storage).catch(() => {}); // 淘汰失败不阻塞写入
+  }
 }
 
 // 惰性驱逐：先清过期，再按 _cachedAt 升序淘汰到 MAX_ENTRIES；只动 sum:/mm: 前缀

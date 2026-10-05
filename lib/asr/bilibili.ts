@@ -61,7 +61,7 @@ export async function fetchBilibiliAudio(
   let last: PlayurlData = { audioUrls: [], durationSec: 0, keys: '' };
   for (const q of PLAYURL_VARIANTS) {
     const res = await fetcher(
-      `https://api.bilibili.com/x/player/playurl?bvid=${bvid}&cid=${cid}&${q}`,
+      `https://api.bilibili.com/x/player/playurl?bvid=${encodeURIComponent(bvid)}&cid=${cid}&${q}`,
       { credentials: 'include' },
     );
     if (!res.ok) throw new VideoSummaryError('FETCH_FAILED', `playurl ${res.status}`);

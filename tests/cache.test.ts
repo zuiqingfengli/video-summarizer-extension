@@ -64,6 +64,18 @@ describe('cache', () => {
     expect(st._data['settings']).toEqual({ providerMode: 'byok' });
   });
 
+  it('evict 节流：短时间内连续写入只扫描一次全表', async () => {
+    const st = fakeStorage() as any;
+    let scans = 0;
+    const origGet = st.get;
+    st.get = async (k: any) => { if (k === null) scans++; return origGet(k); };
+    await setCached('sum:a', sum, st);
+    await setCached('sum:b', sum, st);
+    await setCached('sum:c', sum, st);
+    await new Promise(r => setTimeout(r, 0));
+    expect(scans).toBe(1); // 只有首次写入触发 evict 扫描
+  });
+
   it('qa: 键是用户数据不参与驱逐——即使它最旧', async () => {
     const st = fakeStorage() as any;
     st._data['qa:youtube:v1'] = { entries: [{ q: 'q', a: 'a', t: 1 }], _cachedAt: Date.now() - 1000 }; // 全场最旧

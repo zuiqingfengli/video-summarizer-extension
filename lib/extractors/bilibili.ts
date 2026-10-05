@@ -29,25 +29,47 @@ export interface BilibiliPage {
 const normTitle = (s?: string) =>
   String(s ?? '').replace(/_哔哩哔哩.*$/i, '').replace(/[^\p{L}\p{N}]+/gu, '').toLowerCase();
 
+// view API 按 bvid 短期缓存 + 在飞去重：一次操作链（canonicalize → 字幕/ASR 内部
+// resolve）会连打 2-3 次 view，面板各 handler 入口又各打一次——高频调用会触发
+// B站风控（-352）。缓存 promise 本体使并发调用共享同一次请求；
+// WeakMap<fetcher> 隔离与 mixinKeyCache 同模式——测试 fake fetcher 互不污染。
+const VIEW_TTL_MS = 5 * 60_000;
+const viewCache = new WeakMap<Function, Map<string, { at: number; data: Promise<any> }>>();
+
+function fetchViewData(bvid: string, fetcher: typeof fetch): Promise<any> {
+  let m = viewCache.get(fetcher);
+  if (!m) { m = new Map(); viewCache.set(fetcher, m); }
+  const hit = m.get(bvid);
+  if (hit && Date.now() - hit.at < VIEW_TTL_MS) return hit.data;
+  const data = (async () => {
+    const res = await fetcher(
+      `https://api.bilibili.com/x/web-interface/view?bvid=${encodeURIComponent(bvid)}`,
+      { credentials: 'include' },
+    );
+    if (!res.ok) throw new VideoSummaryError('FETCH_FAILED', `view ${res.status}`);
+    let j: any;
+    try {
+      j = await res.json();
+    } catch {
+      throw new VideoSummaryError('FETCH_FAILED', 'view 响应解析失败');
+    }
+    if (j?.code !== 0) throw new VideoSummaryError('FETCH_FAILED', `view code=${j?.code}`);
+    return j?.data;
+  })();
+  m.set(bvid, { at: Date.now(), data });
+  // 失败结果不留缓存——下次调用重试；引用比较避免误删并发写入的更新条目
+  data.catch(() => { if (m.get(bvid)?.data === data) m.delete(bvid); });
+  return data;
+}
+
 // 页面侧拿不到 cid 时（__INITIAL_STATE__ 提取失败/脏数据）按 bvid 从 view API 解析。
 // p 为分 P 序号（1 起），缺省取第一 P。expectedTitle（页面标题）用于多 P 校验：
 // p 取错时 pages[p-1].part 与标题对不上——按"标题↔分P名互含"重新定位正确分 P
 export async function resolveBilibiliPage(
   bvid: string, p = 1, fetcher: typeof fetch = fetch, expectedTitle?: string,
 ): Promise<BilibiliPage> {
-  const res = await fetcher(
-    `https://api.bilibili.com/x/web-interface/view?bvid=${bvid}`,
-    { credentials: 'include' },
-  );
-  if (!res.ok) throw new VideoSummaryError('FETCH_FAILED', `view ${res.status}`);
-  let j: any;
-  try {
-    j = await res.json();
-  } catch {
-    throw new VideoSummaryError('FETCH_FAILED', 'view 响应解析失败');
-  }
-  if (j?.code !== 0) throw new VideoSummaryError('FETCH_FAILED', `view code=${j?.code}`);
-  const pages: any[] = Array.isArray(j?.data?.pages) ? j.data.pages : [];
+  const data = await fetchViewData(bvid, fetcher);
+  const pages: any[] = Array.isArray(data?.pages) ? data.pages : [];
   if (!pages.length) throw new VideoSummaryError('FETCH_FAILED', '无法解析分 P cid');
   // p 越界（脏数据）回落第一 P，而不是钳到最后一 P——错分P比保守默认更糟
   let pick = p >= 1 && p <= pages.length ? Math.floor(p) - 1 : 0;
@@ -68,7 +90,7 @@ export async function resolveBilibiliPage(
   return {
     cid: Number(pg.cid), p: pick + 1, pageCount: pages.length,
     partTitle: typeof pg?.part === 'string' ? pg.part : undefined,
-    videoTitle: typeof j?.data?.title === 'string' ? j.data.title : undefined,
+    videoTitle: typeof data?.title === 'string' ? data.title : undefined,
   };
 }
 
@@ -80,7 +102,7 @@ export async function resolveBilibiliCid(
 
 async function fetchPlayerV2Data(bvid: string, cid: number, fetcher: typeof fetch): Promise<any> {
   const res = await fetcher(
-    `https://api.bilibili.com/x/player/v2?bvid=${bvid}&cid=${cid}`,
+    `https://api.bilibili.com/x/player/v2?bvid=${encodeURIComponent(bvid)}&cid=${cid}`,
     { credentials: 'include' },
   );
   if (!res.ok) throw new VideoSummaryError('FETCH_FAILED', `player/v2 ${res.status}`);

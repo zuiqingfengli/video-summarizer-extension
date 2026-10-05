@@ -71,26 +71,32 @@ export class OpenAICompatProvider implements LLMProvider {
     const reader = res.body.getReader();
     const dec = new TextDecoder();
     let buf = '', out = '';
+    const eatEvent = (ev: string) => {
+      for (const line of ev.split(/\r?\n/)) {
+        if (!line.startsWith('data:')) continue;
+        const d = line.slice(5).trim();
+        if (!d || d === '[DONE]') continue;
+        try {
+          const delta = JSON.parse(d)?.choices?.[0]?.delta?.content;
+          if (typeof delta === 'string' && delta) { out += delta; onDelta(delta); }
+        } catch { /* 网关可能截半 JSON，跳过该事件 */ }
+      }
+    };
     try {
       for (;;) {
         const { done, value } = await reader.read();
         if (done) break;
         buf += dec.decode(value, { stream: true });
-        let sep: number;
-        // SSE 事件以空行分隔；data: 行聚合增量内容，[DONE] 或半行 JSON 容错跳过
-        while ((sep = buf.indexOf('\n\n')) >= 0) {
-          const ev = buf.slice(0, sep); buf = buf.slice(sep + 2);
-          for (const line of ev.split('\n')) {
-            if (!line.startsWith('data:')) continue;
-            const d = line.slice(5).trim();
-            if (!d || d === '[DONE]') continue;
-            try {
-              const delta = JSON.parse(d)?.choices?.[0]?.delta?.content;
-              if (typeof delta === 'string' && delta) { out += delta; onDelta(delta); }
-            } catch { /* 网关可能截半 JSON，跳过该事件 */ }
-          }
+        // SSE 事件以空行分隔；兼容 \n\n 与 \r\n\r\n（部分网关/代理会发 CRLF，
+        // 只认 \n\n 时事件永不切分、流式假死）。data: 行聚合增量内容，
+        // [DONE] 或半行 JSON 容错跳过
+        let m: RegExpExecArray | null;
+        while ((m = /\r?\n\r?\n/.exec(buf))) {
+          const ev = buf.slice(0, m.index); buf = buf.slice(m.index + m[0].length);
+          eatEvent(ev);
         }
       }
+      eatEvent(buf); // 流尾可能留有未以空行结尾的尾事件，兜底解析
     } catch (e) {
       if (e instanceof VideoSummaryError) throw e;
       throw new VideoSummaryError('LLM_FAILED', `流式读取中断: ${String((e as Error)?.message ?? e).slice(0, 200)}`);

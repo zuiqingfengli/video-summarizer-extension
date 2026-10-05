@@ -185,4 +185,35 @@ describe('进度 / 自定义提示词 / 流式', () => {
     expect(p.complete).toHaveBeenCalledTimes(1);
     expect(deltas).toHaveLength(0);
   });
+
+  it('stream 中途失败 → 回退 complete 保住结果', async () => {
+    const stream = vi.fn(async (_p: any, onDelta: (d: string) => void) => {
+      onDelta('{"tldr":"部分'); // 已推了点增量再断
+      throw new Error('stream broken');
+    });
+    const p: LLMProvider = { id: 'fake', isAvailable: async () => true, complete: vi.fn(async () => okJson), stream };
+    const s = await summarizeTranscript(p, t(5), 'zh', {}, { onDelta: () => {} });
+    expect(s.tldr).toBe('T');
+    expect(stream).toHaveBeenCalledTimes(1);
+    expect(p.complete).toHaveBeenCalledTimes(1); // 回退了一次
+  });
+
+  it('map-reduce 单块 notes 失败 → 降级原文进 reduce 不整盘崩', async () => {
+    const tr = t(50);
+    const chunks = chunkSegments(tr.segments, 500);
+    const p = provider(u => {
+      const m = u.match(/第 (\d+)\/\d+ 段字幕/);
+      if (m && Number(m[1]) === 2) throw new Error('rate limited'); // 第 2 块失败
+      if (m) return `NOTE(${m[1]})`;
+      return okJson;
+    });
+    const s = await summarizeTranscript(p, tr, 'zh', { singleCallMax: 100, chunkMax: 500 });
+    expect(s.tldr).toBe('T');
+    const users = callUsers(p);
+    const reduceUser = users[users.length - 1];
+    expect(reduceUser).toContain(`NOTE(1)`);
+    expect(reduceUser).toContain(`NOTE(${chunks.length})`);
+    // 失败块降级为原文截断——reduce 输入里带原始字幕行标记
+    expect(reduceUser).toContain('[0:');
+  });
 });

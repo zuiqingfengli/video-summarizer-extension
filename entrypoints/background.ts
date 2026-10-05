@@ -2,6 +2,7 @@ import { defineBackground } from 'wxt/sandbox';
 import { browser } from 'wxt/browser';
 import { handleAsk, handleExport, handleGetQaHistory, handleGetTranscript, handleMindmap, handleShare, handleSummarize, type AskRequest, type ExportRequest, type MindmapRequest, type ShareRequest, type SummarizeRequest } from '../lib/summarize-service';
 import { getSettings, saveSettings } from '../lib/settings';
+import { createProgressSender } from '../lib/progress';
 
 export default defineBackground(() => {
   browser.runtime.onMessage.addListener((msg: any, _sender, sendResponse) => {
@@ -35,10 +36,15 @@ export default defineBackground(() => {
       try {
         switch (msg?.type) {
           case 'SUMMARIZE': {
-            // 进度/流式增量经 PROGRESS 消息推回发起标签页（面板渲染骨架屏文案与实时输出）
-            const progress = tabId === undefined ? undefined : (info: any) =>
-              browser.tabs.sendMessage(tabId, { type: 'PROGRESS', ...info }).catch(() => {});
-            sendResponse(await handleSummarize(msg as SummarizeRequest, deps, progress));
+            // 进度/流式增量经 PROGRESS 消息推回发起标签页（面板渲染骨架屏文案与实时输出）；
+            // delta 合并发送防消息洪泛，响应前 flush 排空残 buffer
+            const sender = tabId === undefined ? undefined : createProgressSender(
+              info => browser.tabs.sendMessage(tabId, { type: 'PROGRESS', ...info }).catch(() => {}));
+            try {
+              sendResponse(await handleSummarize(msg as SummarizeRequest, deps, sender?.report));
+            } finally {
+              sender?.flush();
+            }
             break;
           }
           case 'ASK_VIDEO':

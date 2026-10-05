@@ -87,6 +87,27 @@ describe('OpenAICompatProvider', () => {
     expect(await p.stream!({ system: '', user: '' }, () => {})).toBe('b');
   });
 
+  it('stream: CRLF 行尾的 SSE 也能切分事件', async () => {
+    // 部分网关/代理发 \r\n\r\n——只认 \n\n 会永不切分假死
+    const sse = 'data: {"choices":[{"delta":{"content":"Hi"}}]}\r\n\r\n'
+      + 'data: {"choices":[{"delta":{"content":"!"}}]}\r\n\r\n'
+      + 'data: [DONE]\r\n\r\n';
+    const fetcher = vi.fn(async () => new Response(sse, { status: 200 }));
+    const p = new OpenAICompatProvider(cfg, fetcher as any);
+    const deltas: string[] = [];
+    const out = await p.stream!({ system: '', user: '' }, d => deltas.push(d));
+    expect(out).toBe('Hi!');
+    expect(deltas).toEqual(['Hi', '!']);
+  });
+
+  it('stream: 流尾未以空行结尾的尾事件不丢', async () => {
+    const sse = 'data: {"choices":[{"delta":{"content":"a"}}]}\n\n'
+      + 'data: {"choices":[{"delta":{"content":"b"}}]}'; // 无结尾空行
+    const fetcher = vi.fn(async () => new Response(sse, { status: 200 }));
+    const p = new OpenAICompatProvider(cfg, fetcher as any);
+    expect(await p.stream!({ system: '', user: '' }, () => {})).toBe('ab');
+  });
+
   it('stream: 非 2xx → LLM_FAILED', async () => {
     const fetcher = vi.fn(async () => new Response('bad', { status: 500 }));
     await expect(new OpenAICompatProvider(cfg, fetcher as any).stream!({ system: '', user: '' }, () => {}))
