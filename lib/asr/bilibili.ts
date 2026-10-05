@@ -1,5 +1,6 @@
 import type { ProgressReporter, Settings, TranscriptResult, TranscriptSegment } from '../types';
 import { VideoSummaryError } from '../types';
+import { resolveBilibiliCid } from '../extractors/bilibili';
 
 // Groq Whisper 单请求上限 25MB；低码率音频 ~0.5-1MB/分钟，留 1MB 余量
 export const ASR_MAX_BYTES = 24 * 1024 * 1024;
@@ -8,7 +9,7 @@ export const ASR_MAX_BYTES = 24 * 1024 * 1024;
 // pc 才给 DASH 音频流；fnval=4048 声明全格式，个别视频缺 dash 时退到 16 再试
 const PLAYURL_VARIANTS = ['fnval=4048&platform=pc', 'fnval=16&platform=pc', 'fnval=16'];
 
-interface PlayurlData { audioUrl?: string; durationSec: number; keys: string }
+interface PlayurlData { audioUrl?: string; durationSec: number; cid?: number; keys: string }
 
 function pickAudio(data: any): PlayurlData {
   const durationSec = Number(data?.timelength) / 1000 || Number(data?.dash?.duration) || 0;
@@ -22,6 +23,7 @@ function pickAudio(data: any): PlayurlData {
   return {
     audioUrl: best,
     durationSec,
+    cid: Number(data?.cid) || undefined,
     keys: Object.keys(data ?? {}).join(','),
   };
 }
@@ -45,7 +47,9 @@ export async function fetchBilibiliAudio(
     }
     if (j?.code !== 0) throw new VideoSummaryError('FETCH_FAILED', `playurl code=${j?.code}`);
     last = pickAudio(j?.data);
-    if (last.audioUrl) break;
+    // playurl 按 cid 取流——响应 cid 与请求不符说明数据归属错，换下个变体
+    if (last.audioUrl && (!last.cid || last.cid === cid)) break;
+    last.audioUrl = undefined;
   }
   if (!last.audioUrl) {
     // 错误信息携带 data 键形——下次错配可直接从消息诊断（dash/durl/空 data 一目了然）
@@ -160,12 +164,15 @@ export async function transcribeWhisper(
   return { segments, language: typeof j?.language === 'string' ? j.language : undefined };
 }
 
-// 顶层入口：B站音频 → （超限按 fMP4 边界分片）→ Whisper 逐片转写合并 → TranscriptResult
+// 顶层入口：view API 权威解析 cid（不信任入参——字幕路径的 cid 可能属于别的视频）→
+// B站音频 →（超限按 fMP4 边界分片）→ Whisper 逐片转写合并 → TranscriptResult
 export async function transcribeBilibiliAudio(
-  bvid: string, cid: number,
+  bvid: string, p: number,
   settings: Pick<Settings, 'asrEndpoint' | 'asrApiKey' | 'asrModel'>,
   fetcher: typeof fetch = fetch, progress?: ProgressReporter,
 ): Promise<TranscriptResult> {
+  // 必须自己解析：调用方手里的 cid 可能已在 subtitles 归属校验中被判为脏值
+  const cid = await resolveBilibiliCid(bvid, p, fetcher);
   progress?.({ stage: 'asr', i: 1, n: 2 });
   const { blob, durationSec } = await fetchBilibiliAudio(bvid, cid, fetcher);
   const chunks = splitFmp4(await blob.arrayBuffer(), ASR_MAX_BYTES, durationSec);
@@ -181,5 +188,5 @@ export async function transcribeBilibiliAudio(
     // Groq 免费档限 RPM——多片串行间隔 800ms，避免触发限流
     if (k + 1 < chunks.length) await new Promise(r2 => setTimeout(r2, 800));
   }
-  return { videoId: bvid, title: '', trackKind: 'auto', language, segments };
+  return { videoId: bvid, title: '', trackKind: 'auto', language, segments, resolvedCid: cid };
 }

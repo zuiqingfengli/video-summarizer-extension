@@ -61,14 +61,16 @@ export const defaultFetchTranscript: Deps['fetchTranscript'] = async (req, setti
   // cid 缺失（页面状态脏/提取失败）时用 view API 按 bvid+p 解析，避免拿错视频字幕
   const cid = req.cid ?? await resolveBilibiliCid(req.videoId, req.p ?? 1);
   try {
-    const t = await fetchBilibiliTranscript(req.videoId, cid, fetch, req.p ?? 1);
-    return { ...t, resolvedCid: cid };
+    // fetchBilibiliTranscript 内部可能因 bvid 校验失败重新解析 cid——resolvedCid 以返回值为准
+    return await fetchBilibiliTranscript(req.videoId, cid, fetch, req.p ?? 1);
   } catch (e) {
     // 无字幕且配置了 ASR：B站音频流 → Whisper 转写兜底（YouTube 音频提取成本高，暂不兜底）
     const noCaps = e instanceof VideoSummaryError && e.code === 'NO_CAPTIONS';
     if (!noCaps || !settings.asrEnabled || !settings.asrApiKey || !settings.asrEndpoint) throw e;
-    const t = await transcribeBilibiliAudio(req.videoId, cid, settings, fetch, progress);
-    return { ...t, resolvedCid: cid };
+    // 注意：cid 可能属于别的视频（字幕路径会内部纠正但抛错时拿不到修正值）——
+    // ASR 侧必须自行按 view API 权威解析，不能用这里的入参 cid
+    const t = await transcribeBilibiliAudio(req.videoId, req.p ?? 1, settings, fetch, progress);
+    return { ...t, resolvedCid: t.resolvedCid ?? cid };
   }
 };
 
@@ -87,8 +89,8 @@ function errorResult(e: any): { ok: false; code: string; message: string } {
   return { ok: false, code, message: String(e?.message ?? e) };
 }
 
-// 缓存模式版本：B站修复前可能写入串P/脏cid内容，旧条目无 _sv=2 一律不可信
-const CACHE_SV = 2;
+// 缓存模式版本：B站修复前可能写入串P/脏cid内容；v3 冲掉 ASR 脏cid转写的污染条目
+const CACHE_SV = 3;
 const cacheTrusted = (hit: CacheMeta | null, source: string) =>
   !!hit?._vid && (source !== 'bilibili' || hit._sv === CACHE_SV);
 

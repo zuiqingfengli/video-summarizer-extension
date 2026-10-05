@@ -103,5 +103,6 @@ export async function fetchBilibiliTranscript(
     trackKind: String(subs[0].lan).startsWith('ai-') ? 'auto' : 'uploaded',
     language: subs[0].lan,
     segments,
+    resolvedCid: cid, // 可能是 bvid 校验后重新解析的值——下游必须用此 cid 而非入参
   };
 }

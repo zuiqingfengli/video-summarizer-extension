@@ -66,6 +66,23 @@ describe('fetchBilibiliAudio', () => {
     await expect(fetchBilibiliAudio('BV1', 1, fetcher as any))
       .rejects.toMatchObject({ code: 'FETCH_FAILED', message: expect.stringContaining('durl') });
   });
+
+  it('响应 cid 与请求不符 → 归属异常，拒绝下载该流', async () => {
+    const fetcher = vi.fn(async (url: any) => {
+      const u = String(url);
+      if (u.includes('/playurl')) {
+        // 所有变体都返回别的 cid 的数据（API 按脏 cid 给了别的视频的流）
+        return {
+          ok: true,
+          json: async () => ({ code: 0, data: { cid: 999, timelength: 1000, dash: { audio: [{ bandwidth: 1, baseUrl: 'https://x/wrong.m4a' }] } } }),
+        } as any;
+      }
+      return { ok: true, blob: async () => new Blob(['a']) } as any;
+    });
+    await expect(fetchBilibiliAudio('BV1', 42, fetcher as any)).rejects.toMatchObject({ code: 'FETCH_FAILED' });
+    // 关键：绝不能下载 wrong.m4a
+    expect(fetcher.mock.calls.some(c => String(c[0]).includes('wrong.m4a'))).toBe(false);
+  });
 });
 
 describe('splitFmp4（fMP4 分片）', () => {
@@ -163,19 +180,39 @@ describe('transcribeWhisper', () => {
 });
 
 describe('transcribeBilibiliAudio（ASR 兜底集成）', () => {
+  // cid 现在由函数内部按 view API 权威解析——所有用例都需 stub view
+  const viewStub = (cid: number) => ({
+    ok: true, json: async () => ({ code: 0, data: { pages: [{ cid }] } }),
+  });
+
   it('进度两段上报 + 产出 TranscriptResult', async () => {
     const progress = vi.fn();
     const fetcher = vi.fn(async (url: any) => {
       const u = String(url);
+      if (u.includes('/web-interface/view')) return viewStub(42) as any;
       if (u.includes('/playurl')) return playurlJson([{ bandwidth: 1, baseUrl: 'https://x/m.m4a' }]) as any;
-      if (u.includes('bilivideo') || u === 'https://x/m.m4a') return { ok: true, blob: async () => new Blob(['a']) } as any;
+      if (u === 'https://x/m.m4a') return { ok: true, blob: async () => new Blob(['a']) } as any;
       return { ok: true, json: async () => ({ segments: [{ start: 0, end: 1, text: 'hi' }] }) } as any;
     });
-    const t = await transcribeBilibiliAudio('BV1', 42, { asrEndpoint: 'https://e', asrApiKey: 'k', asrModel: 'm' }, fetcher as any, progress);
+    const t = await transcribeBilibiliAudio('BV1', 1, { asrEndpoint: 'https://e', asrApiKey: 'k', asrModel: 'm' }, fetcher as any, progress);
     expect(t.segments).toHaveLength(1);
     expect(t.trackKind).toBe('auto');
+    expect(t.resolvedCid).toBe(42); // view API 权威解析值
     expect(progress).toHaveBeenCalledWith({ stage: 'asr', i: 1, n: 2 });
     expect(progress).toHaveBeenCalledWith({ stage: 'asr', i: 2, n: 2 });
+  });
+
+  it('回归：playurl 用 view 解析的 cid 而非任何外部传入的脏 cid', async () => {
+    const playurlUrls: string[] = [];
+    const fetcher = vi.fn(async (url: any) => {
+      const u = String(url);
+      if (u.includes('/web-interface/view')) return viewStub(777) as any;
+      if (u.includes('/playurl')) { playurlUrls.push(u); return playurlJson([{ bandwidth: 1, baseUrl: 'https://x/m.m4a' }]) as any; }
+      if (u === 'https://x/m.m4a') return { ok: true, blob: async () => new Blob(['a']) } as any;
+      return { ok: true, json: async () => ({ segments: [{ start: 0, end: 1, text: 'x' }] }) } as any;
+    });
+    await transcribeBilibiliAudio('BV1', 1, { asrEndpoint: 'e', asrApiKey: 'k', asrModel: 'm' }, fetcher as any);
+    expect(playurlUrls.every(u => u.includes('cid=777'))).toBe(true);
   });
 
   it('超限音频分片转写：各片 start 叠加 offset，报 asr_chunk 进度', async () => {
@@ -197,6 +234,7 @@ describe('transcribeBilibiliAudio（ASR 兜底集成）', () => {
     const progress = vi.fn();
     const fetcher = vi.fn(async (url: any) => {
       const u = String(url);
+      if (u.includes('/web-interface/view')) return viewStub(1) as any;
       if (u.includes('/playurl')) return playurlJson([{ bandwidth: 1, baseUrl: 'https://x/m.m4a' }]) as any;
       if (u === 'https://x/m.m4a') return { ok: true, blob: async () => new Blob([big]) } as any;
       // whisper：每片返回 1 条 segment
@@ -221,6 +259,9 @@ describe('defaultFetchTranscript：NO_CAPTIONS → ASR 兜底', () => {
     const calls: string[] = [];
     vi.stubGlobal('fetch', vi.fn(async (url: any) => {
       const u = String(url); calls.push(u);
+      if (u.includes('/web-interface/view')) {
+        return { ok: true, json: async () => ({ code: 0, data: { pages: [{ cid: 42 }] } }) } as any;
+      }
       if (u.includes('/x/player/v2')) {
         return { ok: true, json: async () => ({ code: 0, data: { title: 'T', subtitle: { subtitles: [] } } }) } as any;
       }

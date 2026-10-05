@@ -105,7 +105,7 @@ describe('handleSummarize', () => {
     expect(d.fetchTranscript).toHaveBeenCalledTimes(1);
     const entry = (await storage.get('sum:bilibili:BV1-c100:nano:nano:zh'))['sum:bilibili:BV1-c100:nano:nano:zh'];
     expect(entry.tldr).toBe('T');
-    expect(entry._sv).toBe(2); // 重写为新版本
+    expect(entry._sv).toBe(3); // 重写为新版本
   });
   it('youtube：有 _vid 的条目仍正常命中（不波及无辜缓存）', async () => {
     const storage = fakeStorage();
