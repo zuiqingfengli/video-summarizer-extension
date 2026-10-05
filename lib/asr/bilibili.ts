@@ -8,7 +8,12 @@ export const ASR_MAX_BYTES = 24 * 1024 * 1024;
 
 // platform 必须 pc——html5 返回的是 durl 渐进 MP4（含视频流，体积大），
 // pc 才给 DASH 音频流；fnval=4048 声明全格式，个别视频缺 dash 时退到 16 再试
-const PLAYURL_VARIANTS = ['fnval=4048&platform=pc', 'fnval=16&platform=pc', 'fnval=16'];
+const PLAYURL_VARIANTS = [
+  'fnval=4048&platform=pc',
+  'fnval=4048&platform=pc&fourk=1',
+  'fnval=16&platform=pc',
+  'fnval=16',
+];
 
 interface PlayurlData { audioUrl?: string; durationSec: number; cid?: number; keys: string }
 
@@ -30,7 +35,10 @@ function pickAudio(data: any): PlayurlData {
     audioUrl: best,
     durationSec,
     cid: Number(data?.cid) || undefined,
-    keys: Object.keys(data ?? {}).join(','),
+    // 诊断键：顶层键 + dash 内部键 + audio 数量——报错时一图知结构
+    keys: `${Object.keys(data ?? {}).join(',')}`
+      + `[dash:${data?.dash ? Object.keys(data.dash).join('|') : '无'}`
+      + `|aud:${Array.isArray(data?.dash?.audio) ? data.dash.audio.length : '-'}]`,
   };
 }
 
@@ -67,6 +75,7 @@ export async function fetchBilibiliAudio(
   }
   if (!last.audioUrl) {
     // 错误信息携带 data 键形——下次错配可直接从消息诊断（dash/durl/空 data 一目了然）
+    console.warn('[vs-asr] playurl 无可用音频:', last.keys);
     throw new VideoSummaryError('FETCH_FAILED', `视频无可用音频流(data:${last.keys || '空'})`);
   }
   // bilivideo CDN 校验 Referer，必须是 bilibili.com 域

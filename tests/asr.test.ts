@@ -40,20 +40,20 @@ describe('fetchBilibiliAudio', () => {
     expect(blob.size).toBe(1);
   });
 
-  it('首个变体无 dash.audio 时尝试下一变体', async () => {
+  it('前置变体无 dash.audio 时尝试后续变体', async () => {
     let playurlCalls = 0;
     const fetcher = vi.fn(async (url: any) => {
       const u = String(url);
       if (u.includes('/playurl')) {
         playurlCalls++;
-        // 第一个变体（4048）不给 dash，第二个（16）给
+        // 4048 两个变体都不给 dash，16 给
         if (u.includes('fnval=4048')) return { ok: true, json: async () => ({ code: 0, data: {} }) } as any;
         return playurlJson([{ bandwidth: 1, baseUrl: 'https://x/m.m4a' }]) as any;
       }
       return { ok: true, blob: async () => new Blob(['a']) } as any;
     });
     await fetchBilibiliAudio('BV1', 1, fetcher as any);
-    expect(playurlCalls).toBe(2);
+    expect(playurlCalls).toBe(3);
   });
 
   it('playurl 非 0 code → FETCH_FAILED', async () => {
