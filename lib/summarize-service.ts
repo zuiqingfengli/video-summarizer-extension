@@ -149,9 +149,10 @@ export async function handleSummarize(req: SummarizeRequest, deps?: Partial<Deps
     // transcript 存入 SW 内存供问答/导出/导图复用（缓存命中路径不 fetch，也就无 transcript 可写）
     putTranscript(transcriptKey(req.source, req.videoId, req.cid, req.p), transcript);
     // 降级结果（rawText）可能是瞬时故障导致，不缓存——下次打开应重试
+    // ASR 部分转写同理不缓存——配额恢复后重试应拿全量而非命中残缺结果
     // setCached 失败（配额满/序列化错误）不应把成功结果变成报错
     const title = transcript.title || req.title;
-    if (!summary.rawText) {
+    if (!summary.rawText && !transcript.partial) {
       // 顺带写展示元数据：历史页按 _title/_url 渲染，不从键反推
       await setCached(key, {
         ...summary, _title: title, _source: req.source, _vid: vid,
@@ -161,7 +162,8 @@ export async function handleSummarize(req: SummarizeRequest, deps?: Partial<Deps
     // transcript.title 是服务端返回的标题（B站为 player/v2 数据）——若真拿错视频会暴露；
     // 为空时退回请求携带的页面标题
     // 附带字幕归属视频标题——若与页面标题不符说明拿错视频/分P，一眼可诊断
-    const debug = `req cid=${req.cid ?? 'viewAPI'} p=${req.p ?? 1} | vid=${req.videoId} | ${transcript.trackKind}/${transcript.language ?? '-'} ${transcript.segments.length}段 | c${transcript.resolvedCid ?? '-'}「${transcript.title?.slice(0, 18) || '-'}」`;
+    const part = transcript.partial ? ` | ⚠仅前${Math.round((transcript.coverageSec ?? 0) / 60)}分钟` : '';
+    const debug = `req cid=${req.cid ?? 'viewAPI'} p=${req.p ?? 1} | vid=${req.videoId} | ${transcript.trackKind}/${transcript.language ?? '-'} ${transcript.segments.length}段${part} | c${transcript.resolvedCid ?? '-'}「${transcript.title?.slice(0, 18) || '-'}」`;
     return { ok: true, summary, title, debug };
   } catch (e: any) {
     return errorResult(e);

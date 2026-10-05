@@ -14,6 +14,9 @@ export interface TranscriptResult {
   // B站：回源时实际使用的 cid（req.cid 缺失时已按 view API 解析）——
   // QA 历史等按视频身份建键的场景用它规范化，避免页面侧 cid 提取抖动导致键漂移
   resolvedCid?: number;
+  // ASR 部分转写：中途失败（如配额耗尽）时已识别部分仍可用——上层据此不缓存残缺总结
+  partial?: boolean;
+  coverageSec?: number; // 覆盖到音频的截止秒数
 }
 export interface Chapter { ts: number; title: string; summary: string }
 // verdict：一句话"值不值得看"判定（LLM 可选输出；旧缓存/降级结果可能缺省）

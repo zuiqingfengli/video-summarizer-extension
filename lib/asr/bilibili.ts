@@ -247,15 +247,28 @@ export async function transcribeBilibiliAudio(
   const chunks = splitFmp4(await blob.arrayBuffer(), ASR_MAX_BYTES, durationSec);
   const segments: TranscriptSegment[] = [];
   let language: string | undefined;
+  let partial: boolean | undefined, coverageSec: number | undefined;
   for (let k = 0; k < chunks.length; k++) {
     progress?.(chunks.length > 1
       ? { stage: 'asr_chunk', i: k + 1, n: chunks.length }
       : { stage: 'asr', i: 2, n: 2 });
-    const r = await transcribeWhisper(chunks[k].blob, settings, fetcher);
-    language ||= r.language;
-    for (const s of r.segments) segments.push({ ...s, start: s.start + chunks[k].offsetSec });
+    try {
+      const r = await transcribeWhisper(chunks[k].blob, settings, fetcher);
+      language ||= r.language;
+      for (const s of r.segments) segments.push({ ...s, start: s.start + chunks[k].offsetSec });
+    } catch (e) {
+      // 中途分片失败（配额耗尽/网络中断）：已识别部分照常返回降级结果，
+      // 远好于全灭；partial 标记让上层不缓存残缺总结
+      if (k > 0 && segments.length) {
+        partial = true;
+        coverageSec = chunks[k].offsetSec;
+        console.warn(`[vs-asr] 第${k + 1}片转写失败，返回前${Math.round(coverageSec / 60)}分钟部分结果:`, e);
+        break;
+      }
+      throw e;
+    }
     // Groq 免费档限 RPM——多片串行间隔 800ms，避免触发限流
     if (k + 1 < chunks.length) await new Promise(r2 => setTimeout(r2, 800));
   }
-  return { videoId: bvid, title: '', trackKind: 'auto', language, segments, resolvedCid: cid };
+  return { videoId: bvid, title: '', trackKind: 'auto', language, segments, resolvedCid: cid, partial, coverageSec };
 }

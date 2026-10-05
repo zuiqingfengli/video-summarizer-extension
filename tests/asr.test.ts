@@ -382,6 +382,54 @@ describe('transcribeBilibiliAudio（ASR 兜底集成）', () => {
     expect(t.segments[2].start).toBeGreaterThan(t.segments[1].start);
     expect(progress).toHaveBeenCalledWith(expect.objectContaining({ stage: 'asr_chunk' }));
   });
+
+  it('中途分片失败（配额耗尽）→ 返回已识别部分 + partial 标记', async () => {
+    const box = (type: string, payloadLen: number) => {
+      const b = new Uint8Array(8 + payloadLen);
+      new DataView(b.buffer).setUint32(0, 8 + payloadLen);
+      b.set([...type].map(c => c.charCodeAt(0)), 4);
+      return b;
+    };
+    const concat = (...parts: Uint8Array[]) => {
+      const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+      let o = 0; for (const p of parts) { out.set(p, o); o += p.length; }
+      return out;
+    };
+    const mdat = 13 * 1024 * 1024;
+    const big = concat(box('ftyp', 100), box('moov', 200), box('moof', 10), box('mdat', mdat), box('moof', 10), box('mdat', mdat), box('moof', 10), box('mdat', mdat));
+    let whisperCalls = 0;
+    const fetcher = vi.fn(async (url: any) => {
+      const u = String(url);
+      if (u.includes('/web-interface/view')) return viewStub(1) as any;
+      if (u.includes('/playurl')) return playurlJson([{ bandwidth: 1, baseUrl: 'https://x/m.m4a' }]) as any;
+      if (u === 'https://x/m.m4a') return { ok: true, blob: async () => new Blob([big]) } as any;
+      // whisper：第 1 片成功、第 2 片起 413 配额错
+      whisperCalls++;
+      if (whisperCalls === 1) {
+        return { ok: true, json: async () => ({ segments: [{ start: 0, end: 10, text: 'chunk1' }] }) } as any;
+      }
+      return { ok: false, status: 413, text: async () => 'ASPH limit' } as any;
+    });
+    const t = await transcribeBilibiliAudio('BV1', 1,
+      { asrEndpoint: 'https://e', asrApiKey: 'k', asrModel: 'm' }, fetcher as any);
+    expect(t.partial).toBe(true);
+    expect(t.segments).toHaveLength(1); // 只有第 1 片的内容
+    expect(t.segments[0].text).toBe('chunk1');
+    expect(t.coverageSec).toBeGreaterThan(30); // 覆盖到第 2 片起点附近
+  });
+
+  it('首片就失败 → 原样抛错（无内容可降级）', async () => {
+    const fetcher = vi.fn(async (url: any) => {
+      const u = String(url);
+      if (u.includes('/web-interface/view')) return viewStub(1) as any;
+      if (u.includes('/playurl')) return playurlJson([{ bandwidth: 1, baseUrl: 'https://x/m.m4a' }]) as any;
+      if (u === 'https://x/m.m4a') return { ok: true, blob: async () => new Blob(['a']) } as any;
+      return { ok: false, status: 413, text: async () => 'quota' } as any;
+    });
+    await expect(transcribeBilibiliAudio('BV1', 1,
+      { asrEndpoint: 'https://e', asrApiKey: 'k', asrModel: 'm' }, fetcher as any))
+      .rejects.toMatchObject({ code: 'FETCH_FAILED' });
+  });
 });
 
 describe('defaultFetchTranscript：NO_CAPTIONS → ASR 兜底', () => {
