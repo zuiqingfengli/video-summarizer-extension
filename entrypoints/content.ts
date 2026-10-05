@@ -64,11 +64,13 @@ export default defineContentScript({
         const lang = await summaryLang();
         // 字幕级联细节全在 lib/youtube-cascade.ts（可单测）；这里只提供页面侧能力：
         // capturedCaps 截获缓冲 → postMessage 触发播放器切轨 → 轮询等待 → 恢复轨道
-        const vcap = () => capturedCaps.filter(c => c.url.includes(`v=${videoId}`)).pop();
+        // v= 必须按参数边界匹配——includes('v=x') 会误中 sv=/ov= 等参数值
+        const vParam = (u: string) => u.match(/[?&]v=([^&]+)/)?.[1] === videoId;
+        const vcap = () => capturedCaps.filter(c => vParam(c.url)).pop();
         const timedtextUrls = () =>
           (performance.getEntriesByType('resource') as PerformanceResourceTiming[])
             .map(e => e.name)
-            .filter(u => u.includes('timedtext') && u.includes(`v=${videoId}`));
+            .filter(u => u.includes('timedtext') && vParam(u));
         const borrowPlayerCaptions = async () => {
           const cap = vcap();
           if (cap) return { body: cap.body };
@@ -105,7 +107,7 @@ export default defineContentScript({
       }
       // bilibili：__INITIAL_STATE__.videoData.pages[p-1].cid 是多 P 视频的正确 cid
       const videoId = extractBvid(location.href) ?? '';
-      const urlP = Number(new URLSearchParams(location.search).get('p') ?? '1');
+      const urlP = Number(new URLSearchParams(location.search).get('p')) || 1; // ?p=abc/缺失 → 1
       let init = await probePage<any>('window.__INITIAL_STATE__');
       // SPA 换视频后 __INITIAL_STATE__ 可能残留旧视频数据（B站路由不更新它）——
       // bvid 与 URL 对不上即脏数据，从服务端渲染的当前页 HTML 重新提取；
@@ -142,10 +144,15 @@ export default defineContentScript({
       const videoId = isYoutube
         ? new URLSearchParams(location.search).get('v')
         : extractBvid(location.href);
-      // videoId 未变（含仅参数变化）不重建；换视频/离开视频页销毁旧面板，
+      // B站同 bvid 换分P（SPA 改 ?p=N）也是"换视频"——否则面板一直挂着上一分P的总结；
+      // YouTube 的 v= 即视频本身，无需并入参数
+      const key = isYoutube || !videoId
+        ? videoId
+        : `${videoId}?p=${new URLSearchParams(location.search).get('p') ?? '1'}`;
+      // key 未变不重建；换视频/离开视频页销毁旧面板，
       // panel.destroyed 会阻断在飞请求把旧视频结果写进新面板
-      if (videoId === currentVideoId) return;
-      currentVideoId = videoId;
+      if (key === currentVideoId) return;
+      currentVideoId = key;
       panel?.destroy();
       panel = videoId ? new SummaryPanel(getPayload, getTracks) : null;
     };
@@ -176,11 +183,13 @@ export default defineContentScript({
               fr.onerror = () => reject(new Error('read failed'));
               fr.readAsDataURL(blob);
             });
-            // Content-Range: bytes a-b/total → 解析总长；服务器忽略 Range 时整段返回
+            // Content-Range: bytes a-b/total → 解析总长。206 但缺 Content-Range
+            // 属畸形响应——total 回 0，让 SW 视为未知长度继续分片到文件尾，
+            // 否则会把多片文件当单片截断（音频静默缩水）
             const m = /\/(\d+)\s*$/.exec(res.headers.get('Content-Range') ?? '');
             sendResponse({
               ok: true, b64: dataUrl.split(',')[1] ?? '',
-              total: m ? Number(m[1]) : blob.size,
+              total: m ? Number(m[1]) : 0,
               ranged: res.status === 206,
             });
           } catch (e: any) {

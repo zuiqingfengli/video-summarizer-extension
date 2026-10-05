@@ -20,7 +20,11 @@ export default defineBackground(() => {
         const res: any = await browser.tabs.sendMessage(tabId, {
           type: 'FETCH_AUDIO', url, start, end: start + SLICE - 1,
         });
-        if (!res?.ok) throw new Error(res?.error ?? '页面下载失败');
+        if (!res?.ok) {
+          // 已有分片后 416（越界）= 文件尾——畸形 206（缺 Content-Range）时的安全收尾
+          if (parts.length && String(res?.error ?? '').includes('416')) break;
+          throw new Error(res?.error ?? '页面下载失败');
+        }
         const bytes = Uint8Array.from(atob(String(res.b64 ?? '')), c => c.charCodeAt(0));
         if (!bytes.byteLength) break;
         parts.push(bytes);

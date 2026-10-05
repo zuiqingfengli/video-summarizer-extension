@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { resolveProvider } from '../lib/llm/router';
+import { resolveProvider, providerKeyHint } from '../lib/llm/router';
 import type { LLMProvider, Settings } from '../lib/types';
 import { DEFAULT_SETTINGS } from '../lib/settings';
 
@@ -48,5 +48,24 @@ describe('resolveProvider', () => {
       nano: mk('nano', true),
     });
     expect(p.id).toBe('nano');
+  });
+});
+
+describe('providerKeyHint', () => {
+  it('byok 身份含 endpoint 域名——不同服务商同名模型不共享缓存', () => {
+    const a = providerKeyHint(s({ apiKey: 'k', endpoint: 'https://api.deepseek.com', model: 'm' }));
+    const b = providerKeyHint(s({ apiKey: 'k', endpoint: 'https://api.openai.com', model: 'm' }));
+    expect(a.provider).toBe('byok@api.deepseek.com');
+    expect(b.provider).toBe('byok@api.openai.com');
+    expect(a.provider).not.toBe(b.provider);
+    // 缓存键用 ':' 分隔——provider 段不能含冒号，否则 history parseKey 错位
+    expect(a.provider).not.toContain(':');
+  });
+
+  it('缺 apiKey → nano 身份；非法 endpoint 兜底不炸', () => {
+    expect(providerKeyHint(s({ apiKey: '' }))).toEqual({ provider: 'nano', model: 'nano' });
+    const h = providerKeyHint(s({ apiKey: 'k', endpoint: 'not a url', model: 'm' }));
+    expect(h.provider).not.toContain(':');
+    expect(h.model).toBe('m');
   });
 });

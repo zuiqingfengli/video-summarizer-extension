@@ -336,8 +336,11 @@ export async function handleMindmap(req: MindmapRequest, deps?: Partial<Deps>): 
     }
     const provider = await d.resolveProvider(settings);
     const mindmap = await generateMindmap(provider, context, lang);
-    // setCached 失败不应把成功结果变成报错；顺带写展示元数据供历史页
-    await setCached(key, { ...mindmap, ...mmMeta }, d.storage).catch(() => {});
+    // setCached 失败不应把成功结果变成报错；顺带写展示元数据供历史页。
+    // 与总结同策略：ASR 部分转写产的导图不缓存——重试应拿全量而非命中残缺
+    if (!transcript.partial) {
+      await setCached(key, { ...mindmap, ...mmMeta }, d.storage).catch(() => {});
+    }
     return { ok: true, mindmap };
   } catch (e: any) {
     return errorResult(e);

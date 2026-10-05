@@ -198,6 +198,26 @@ describe('进度 / 自定义提示词 / 流式', () => {
     expect(p.complete).toHaveBeenCalledTimes(1); // 回退了一次
   });
 
+  it('单调用超模型上下文 → 降级分段 map-reduce 出结果', async () => {
+    let n = 0;
+    const p = provider(u => {
+      n++;
+      // 第一次（单调用全量）报上下文超限，之后 notes/reduce 正常
+      if (n === 1) throw new Error("This model's maximum context length is 65536 tokens. However, your request has 90000 tokens");
+      const m = u.match(/第 (\d+)\/\d+ 段字幕/);
+      return m ? `NOTE(${m[1]})` : okJson;
+    });
+    const s = await summarizeTranscript(p, t(50), 'zh', { singleCallMax: 100_000, chunkMax: 500 });
+    expect(s.tldr).toBe('T');
+    expect(n).toBeGreaterThan(2); // 失败后走了 notes+reduce 分段路径
+  });
+
+  it('非上下文类错误（网络断等）不误判，直接抛', async () => {
+    const p = provider(() => { throw new Error('socket hangup'); });
+    await expect(summarizeTranscript(p, t(5), 'zh', { singleCallMax: 100_000, chunkMax: 500 }))
+      .rejects.toThrow('socket hangup');
+  });
+
   it('map-reduce 单块 notes 失败 → 降级原文进 reduce 不整盘崩', async () => {
     const tr = t(50);
     const chunks = chunkSegments(tr.segments, 500);

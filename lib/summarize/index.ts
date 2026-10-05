@@ -37,7 +37,14 @@ export async function summarizeTranscript(
   const full = formatSegments(t.segments);
   if (full.length <= singleCallMax) {
     opts.onProgress?.({ stage: 'reduce' });
-    return final(buildFinalPrompt(full, lang, opts.customPrompt), t.segments);
+    try {
+      return await final(buildFinalPrompt(full, lang, opts.customPrompt), t.segments);
+    } catch (e) {
+      // 模型上下文溢出（如 DeepSeek 64k token 装不下长中文字幕）：降级分段路径
+      // 缩小单请求体积再试；full 本身不超 chunkMax 时切块无意义直接抛
+      if (!isContextOverflow(e) || full.length <= chunkMax) throw e;
+      console.warn('[vs-summarize] 单请求超模型上下文，降级分段总结:', e);
+    }
   }
   const chunks = chunkSegments(t.segments, chunkMax);
   // 只切出 1 块时等价于单次调用，跳过 notes+reduce 节省两次请求
@@ -66,6 +73,11 @@ export async function summarizeTranscript(
   opts.onProgress?.({ stage: 'reduce' });
   return final(buildReducePrompt(notes.join('\n\n'), lang, opts.customPrompt), t.segments);
 }
+
+// BYOK 网关/小上下文模型对超长输入报 context/maximum/token 类错误——
+// 命中即走分段降级（网络类错误不含这些词，不误判）
+const isContextOverflow = (e: any) =>
+  /context|maximum|tokens?|too (long|large|many|big)/i.test(String(e?.message ?? ''));
 
 // 合法但语义为空的 JSON（'{}' 等，内容过滤/模型跑偏 schema 的常见失败模式）
 // 不算解析成功，走 repair→degrade 路径，避免把空结果当真结果缓存

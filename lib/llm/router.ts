@@ -10,7 +10,12 @@ export interface Deps { byok: LLMProvider; nano: LLMProvider }
 export function providerKeyHint(settings: Settings): { provider: string; model: string } {
   const byokReady = !!(settings.endpoint && settings.apiKey && settings.model);
   const useByok = settings.providerMode === 'byok' || (settings.providerMode === 'auto' && byokReady);
-  return useByok ? { provider: 'byok', model: settings.model } : { provider: 'nano', model: 'nano' };
+  if (!useByok) return { provider: 'nano', model: 'nano' };
+  // endpoint 并入缓存身份：不同网关/服务商的同名模型不应共享缓存条目。
+  // hostname 天然不含 ':'（端口差异不区分，属可接受近似），不破坏 parseKey 的 ':' 分隔
+  let host = 'ep';
+  try { host = new URL(settings.endpoint).hostname || 'ep'; } catch { /* 非法 endpoint 兜底 */ }
+  return { provider: `byok@${host}`, model: settings.model };
 }
 
 // 探测抛异常视为不可用（保住 auto 兜底；生产 provider 内部已 catch，这里防注入实现）

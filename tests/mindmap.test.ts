@@ -143,6 +143,22 @@ describe('handleMindmap', () => {
     expect(r.ok).toBe(true);
     expect(mmCalls).toHaveLength(1); // 总结缓存命中不等于导图缓存命中
   });
+  it('ASR 部分转写产的导图不缓存——重试拿全量', async () => {
+    const calls: Prompt[] = [];
+    const partial: TranscriptResult = { ...tr, partial: true, coverageSec: 120 };
+    const d = deps({
+      fetchTranscript: vi.fn(async () => partial),
+      resolveProvider: async () => mmProvider(mmJson, p => calls.push(p)),
+    });
+    const r = await handleMindmap({ source: 'youtube', videoId: 'v1' }, d);
+    expect(r.ok).toBe(true);
+    const r2 = await handleMindmap({ source: 'youtube', videoId: 'v1' }, d);
+    expect(r2.ok).toBe(true);
+    expect((r2 as any).fromCache).toBeUndefined(); // 未命中缓存
+    expect(calls).toHaveLength(2); // 每次都重新调 LLM
+    expect(d.fetchTranscript).toHaveBeenCalledTimes(1); // transcript store 仍复用
+  });
+
   it('repairs once on parse failure then succeeds', async () => {
     const prompts: Prompt[] = [];
     let n = 0;
