@@ -1,6 +1,7 @@
 import type { ProgressReporter, Settings, TranscriptResult, TranscriptSegment } from '../types';
 import { VideoSummaryError } from '../types';
 import { resolveBilibiliCid } from '../extractors/bilibili';
+import { fetchWbiPlayurlData } from '../extractors/bilibili-wbi';
 
 // Groq Whisper 单请求上限 25MB；低码率音频 ~0.5-1MB/分钟，留 1MB 余量
 export const ASR_MAX_BYTES = 24 * 1024 * 1024;
@@ -13,7 +14,12 @@ interface PlayurlData { audioUrl?: string; durationSec: number; cid?: number; ke
 
 function pickAudio(data: any): PlayurlData {
   const durationSec = Number(data?.timelength) / 1000 || Number(data?.dash?.duration) || 0;
-  const audios: any[] = Array.isArray(data?.dash?.audio) ? data.dash.audio : [];
+  // 音频可能藏在三处：常规 dash.audio、杜比 dash.dolby.audio、Hi-Res dash.flac.audio
+  const audios: any[] = [
+    ...(Array.isArray(data?.dash?.audio) ? data.dash.audio : []),
+    ...(Array.isArray(data?.dash?.dolby?.audio) ? data.dash.dolby.audio : []),
+    ...(Array.isArray(data?.dash?.flac?.audio) ? data.dash.flac.audio : []),
+  ];
   const best = audios
     .map(a => a?.baseUrl ?? a?.base_url ?? a?.backupUrl?.[0] ?? a?.backup_url?.[0])
     .filter(u => typeof u === 'string' && u)
@@ -50,6 +56,14 @@ export async function fetchBilibiliAudio(
     // playurl 按 cid 取流——响应 cid 与请求不符说明数据归属错，换下个变体
     if (last.audioUrl && (!last.cid || last.cid === cid)) break;
     last.audioUrl = undefined;
+  }
+  // 常规变体全败：WBI 签名 playurl 兜底（个别视频只在此接口给 DASH）
+  if (!last.audioUrl) {
+    const wbiData = await fetchWbiPlayurlData(bvid, cid, fetcher);
+    if (wbiData) {
+      last = pickAudio(wbiData);
+      if (!(last.audioUrl && (!last.cid || last.cid === cid))) last.audioUrl = undefined;
+    }
   }
   if (!last.audioUrl) {
     // 错误信息携带 data 键形——下次错配可直接从消息诊断（dash/durl/空 data 一目了然）

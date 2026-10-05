@@ -139,3 +139,29 @@ export async function fetchWbiPlayerData(
     return null;
   }
 }
+
+/**
+ * WBI 签名版 playurl：个别视频普通 playurl 不返回 DASH 音频，
+ * 走 x/player/wbi/playurl 才能拿到。失败返回 null 由调用方处理。
+ */
+export async function fetchWbiPlayurlData(
+  bvid: string, cid: number, fetcher: typeof fetch = fetch,
+): Promise<any | null> {
+  try {
+    const key = await getWbiMixinKey(fetcher);
+    if (!key) return null;
+    const { query, wRid } = signWbiParams(
+      { bvid, cid, fnval: 16, platform: 'pc', wts: Math.floor(Date.now() / 1000) }, key,
+    );
+    const res = await fetcher(
+      `https://api.bilibili.com/x/player/wbi/playurl?${query}&w_rid=${wRid}`,
+      { credentials: 'include' },
+    );
+    if (!res.ok) return null;
+    const j: any = await res.json();
+    if (j?.code !== 0) return null;
+    return j?.data ?? null;
+  } catch {
+    return null;
+  }
+}

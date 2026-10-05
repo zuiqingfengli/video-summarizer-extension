@@ -83,6 +83,49 @@ describe('fetchBilibiliAudio', () => {
     // 关键：绝不能下载 wrong.m4a
     expect(fetcher.mock.calls.some(c => String(c[0]).includes('wrong.m4a'))).toBe(false);
   });
+
+  it('dash.dolby/flac 里的音频也能取到（非常规 dash.audio）', async () => {
+    const fetcher = vi.fn(async (url: any) => {
+      const u = String(url);
+      if (u.includes('/playurl')) {
+        return {
+          ok: true,
+          json: async () => ({
+            code: 0,
+            data: { cid: 1, timelength: 1000, dash: { dolby: { audio: [{ bandwidth: 1, baseUrl: 'https://x/dolby.m4a' }] } } },
+          }),
+        } as any;
+      }
+      expect(u).toBe('https://x/dolby.m4a');
+      return { ok: true, blob: async () => new Blob(['a']) } as any;
+    });
+    const { blob } = await fetchBilibiliAudio('BV1', 1, fetcher as any);
+    expect(blob.size).toBe(1);
+  });
+
+  it('常规变体全败 → WBI 签名 playurl 兜底取流', async () => {
+    const urls: string[] = [];
+    const fetcher = vi.fn(async (url: any) => {
+      const u = String(url); urls.push(u);
+      if (u.includes('/x/player/playurl')) {
+        return { ok: true, json: async () => ({ code: 0, data: { dash: { audio: [] } } }) } as any; // 常规无音频
+      }
+      if (u.includes('/web-interface/nav')) {
+        return { ok: true, json: async () => ({ code: 0, data: { wbi_img: { img_url: 'https://i/a.png', sub_url: 'https://i/b.png' } } }) } as any;
+      }
+      if (u.includes('/x/player/wbi/playurl')) {
+        return {
+          ok: true,
+          json: async () => ({ code: 0, data: { cid: 1, timelength: 1000, dash: { audio: [{ bandwidth: 1, baseUrl: 'https://x/wbi.m4a' }] } } }),
+        } as any;
+      }
+      expect(u).toBe('https://x/wbi.m4a');
+      return { ok: true, blob: async () => new Blob(['a']) } as any;
+    });
+    const { blob } = await fetchBilibiliAudio('BV1', 1, fetcher as any);
+    expect(blob.size).toBe(1);
+    expect(urls.some(u => u.includes('w_rid='))).toBe(true); // 确实走了签名请求
+  });
 });
 
 describe('splitFmp4（fMP4 分片）', () => {
