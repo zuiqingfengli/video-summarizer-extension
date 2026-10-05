@@ -67,6 +67,40 @@ describe('fetchBilibiliAudio', () => {
       .rejects.toMatchObject({ code: 'FETCH_FAILED', message: expect.stringContaining('durl') });
   });
 
+  it('首镜像 403 → 尝试 backupUrl 备用镜像（防盗链宽严不一）', async () => {
+    const tried: string[] = [];
+    const fetcher = vi.fn(async (url: any) => {
+      const u = String(url); tried.push(u);
+      if (u.includes('/playurl')) {
+        return playurlJson([{
+          bandwidth: 1,
+          baseUrl: 'https://upos.bilivideo.com/dead.m4a',
+          backupUrl: ['https://upos-sz-mirrorcosb.bilivideo.com/ok.m4a'],
+        }]) as any;
+      }
+      // 第一个镜像防盗链拒绝，第二个放行
+      return u.includes('dead.m4a')
+        ? { ok: false, status: 403 } as any
+        : { ok: true, blob: async () => new Blob(['a']) } as any;
+    });
+    const { blob } = await fetchBilibiliAudio('BV1', 1, fetcher as any);
+    expect(blob.size).toBe(1);
+    expect(tried).toContain('https://upos.bilivideo.com/dead.m4a');
+    expect(tried).toContain('https://upos-sz-mirrorcosb.bilivideo.com/ok.m4a');
+  });
+
+  it('http 协议地址归一为 https', async () => {
+    const fetcher = vi.fn(async (url: any) => {
+      const u = String(url);
+      if (u.includes('/playurl')) {
+        return playurlJson([{ bandwidth: 1, baseUrl: 'http://upos.bilivideo.com/m.m4a' }]) as any;
+      }
+      expect(u).toBe('https://upos.bilivideo.com/m.m4a');
+      return { ok: true, blob: async () => new Blob(['a']) } as any;
+    });
+    await fetchBilibiliAudio('BV1', 1, fetcher as any);
+  });
+
   it('响应 cid 与请求不符 → 归属异常，拒绝下载该流', async () => {
     const fetcher = vi.fn(async (url: any) => {
       const u = String(url);

@@ -15,24 +15,33 @@ const PLAYURL_VARIANTS = [
   'fnval=16',
 ];
 
-interface PlayurlData { audioUrl?: string; durationSec: number; cid?: number; keys: string }
+interface PlayurlData { audioUrls: string[]; durationSec: number; cid?: number; keys: string }
+
+// 单个音频条目的全部候选地址：baseUrl + backupUrl 镜像（不同镜像防盗链宽严不一，
+// 首个 403 不等于都不可用，逐个试）；http 归一为 https（签名参数 http/https 通用）
+function audioUrlsOf(a: any): string[] {
+  const raw = [a?.baseUrl, a?.base_url, ...(Array.isArray(a?.backupUrl) ? a.backupUrl : []), ...(Array.isArray(a?.backup_url) ? a.backup_url : [])];
+  return [...new Set(
+    raw.filter(u => typeof u === 'string' && u)
+      .map(u => (u as string).startsWith('//') ? `https:${u}` : String(u).replace(/^http:\/\//, 'https://')),
+  )];
+}
 
 function pickAudio(data: any): PlayurlData {
   const durationSec = Number(data?.timelength) / 1000 || Number(data?.dash?.duration) || 0;
   // 音频可能藏在三处：常规 dash.audio、杜比 dash.dolby.audio、Hi-Res dash.flac.audio
-  const audios: any[] = [
+  const pools: any[] = [
     ...(Array.isArray(data?.dash?.audio) ? data.dash.audio : []),
     ...(Array.isArray(data?.dash?.dolby?.audio) ? data.dash.dolby.audio : []),
     ...(Array.isArray(data?.dash?.flac?.audio) ? data.dash.flac.audio : []),
   ];
-  const best = audios
-    .map(a => a?.baseUrl ?? a?.base_url ?? a?.backupUrl?.[0] ?? a?.backup_url?.[0])
-    .filter(u => typeof u === 'string' && u)
-    // 按原数组顺序已大致码率升序；显式按 bandwidth 排更稳
-    .map((u, i) => ({ u, bw: Number(audios[i]?.bandwidth) || Infinity }))
-    .sort((a, b) => a.bw - b.bw)[0]?.u;
+  // 码率升序的条目 × 各条目的镜像列表 → 有序候选 URL 全集
+  const audioUrls = pools
+    .map(a => ({ a, bw: Number(a?.bandwidth) || Infinity }))
+    .sort((x, y) => x.bw - y.bw)
+    .flatMap(({ a }) => audioUrlsOf(a));
   return {
-    audioUrl: best,
+    audioUrls,
     durationSec,
     cid: Number(data?.cid) || undefined,
     // 诊断键：顶层键 + dash 内部键 + audio 数量——报错时一图知结构
@@ -46,7 +55,7 @@ function pickAudio(data: any): PlayurlData {
 export async function fetchBilibiliAudio(
   bvid: string, cid: number, fetcher: typeof fetch = fetch,
 ): Promise<{ blob: Blob; durationSec: number }> {
-  let last: PlayurlData = { durationSec: 0, keys: '' };
+  let last: PlayurlData = { audioUrls: [], durationSec: 0, keys: '' };
   for (const q of PLAYURL_VARIANTS) {
     const res = await fetcher(
       `https://api.bilibili.com/x/player/playurl?bvid=${bvid}&cid=${cid}&${q}`,
@@ -62,31 +71,43 @@ export async function fetchBilibiliAudio(
     if (j?.code !== 0) throw new VideoSummaryError('FETCH_FAILED', `playurl code=${j?.code}`);
     last = pickAudio(j?.data);
     // playurl 按 cid 取流——响应 cid 与请求不符说明数据归属错，换下个变体
-    if (last.audioUrl && (!last.cid || last.cid === cid)) break;
-    last.audioUrl = undefined;
+    if (last.audioUrls.length && (!last.cid || last.cid === cid)) break;
+    last.audioUrls = [];
   }
   // 常规变体全败：WBI 签名 playurl 兜底（个别视频只在此接口给 DASH）
-  if (!last.audioUrl) {
+  if (!last.audioUrls.length) {
     const wbiData = await fetchWbiPlayurlData(bvid, cid, fetcher);
     if (wbiData) {
       last = pickAudio(wbiData);
-      if (!(last.audioUrl && (!last.cid || last.cid === cid))) last.audioUrl = undefined;
+      if (!(last.audioUrls.length && (!last.cid || last.cid === cid))) last.audioUrls = [];
     }
   }
-  if (!last.audioUrl) {
+  if (!last.audioUrls.length) {
     // 错误信息携带 data 键形——下次错配可直接从消息诊断（dash/durl/空 data 一目了然）
     console.warn('[vs-asr] playurl 无可用音频:', last.keys);
     throw new VideoSummaryError('FETCH_FAILED', `视频无可用音频流(data:${last.keys || '空'})`);
   }
-  // bilivideo CDN 校验 Referer，必须是 bilibili.com 域
-  const audioRes = await fetcher(last.audioUrl, {
-    credentials: 'include',
-    referrer: 'https://www.bilibili.com/',
-  });
-  if (!audioRes.ok) throw new VideoSummaryError('FETCH_FAILED', `音频下载失败 ${audioRes.status}`);
-  const blob = await audioRes.blob();
-  if (!blob.size) throw new VideoSummaryError('FETCH_FAILED', '音频下载为空');
-  return { blob, durationSec: last.durationSec };
+  // bilivideo CDN 校验 Referer（必须是 bilibili.com 域）；不同镜像防盗链宽严不一——
+  // baseUrl/backupUrl 逐个试，首个 2xx 即停；全败时报最后一个状态码
+  let lastErr = '无响应';
+  for (const u of last.audioUrls) {
+    try {
+      const audioRes = await fetcher(u, {
+        credentials: 'include',
+        referrer: 'https://www.bilibili.com/',
+      });
+      if (audioRes.ok) {
+        const blob = await audioRes.blob();
+        if (blob.size) return { blob, durationSec: last.durationSec };
+        lastErr = '下载为空';
+      } else {
+        lastErr = `HTTP ${audioRes.status}`;
+      }
+    } catch (e) {
+      lastErr = e instanceof Error ? e.message : String(e);
+    }
+  }
+  throw new VideoSummaryError('FETCH_FAILED', `音频下载失败 ${lastErr}`);
 }
 
 // DASH 音频是 fragmented MP4：[ftyp][moov]=init 段，此后每个 moof 起一片媒体段。
