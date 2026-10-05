@@ -288,6 +288,28 @@ describe('transcribeWhisper', () => {
     await expect(transcribeWhisper(audio, asrSettings, fetcher as any))
       .rejects.toMatchObject({ code: 'FETCH_FAILED', message: expect.stringContaining('401') });
   });
+
+  it('网络层失败重试一次；二次仍败报错带端点域名', async () => {
+    const fetcher = vi.fn(async () => { throw new TypeError('Failed to fetch'); });
+    await expect(transcribeWhisper(audio, asrSettings, fetcher as any))
+      .rejects.toMatchObject({
+        code: 'FETCH_FAILED',
+        message: expect.stringContaining('api.groq.com'),
+      });
+    expect(fetcher).toHaveBeenCalledTimes(2);
+  });
+
+  it('首次网络失败、重试成功 → 正常返回（瞬时断流自愈）', async () => {
+    let calls = 0;
+    const fetcher = vi.fn(async () => {
+      calls++;
+      if (calls === 1) throw new TypeError('Failed to fetch');
+      return { ok: true, json: async () => ({ segments: [{ start: 0, end: 1, text: 'ok' }] }) } as any;
+    });
+    const r = await transcribeWhisper(audio, asrSettings, fetcher as any);
+    expect(r.segments[0].text).toBe('ok');
+    expect(fetcher).toHaveBeenCalledTimes(2);
+  });
 });
 
 describe('transcribeBilibiliAudio（ASR 兜底集成）', () => {

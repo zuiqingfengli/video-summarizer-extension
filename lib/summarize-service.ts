@@ -86,6 +86,10 @@ export const defaultFetchTranscript: Deps['fetchTranscript'] = async (req, setti
     // 无字幕且配置了 ASR：B站音频流 → Whisper 转写兜底（YouTube 音频提取成本高，暂不兜底）
     const noCaps = e instanceof VideoSummaryError && e.code === 'NO_CAPTIONS';
     if (!noCaps || !settings.asrEnabled || !settings.asrApiKey || !settings.asrEndpoint) throw e;
+    // 端点非 http(s) 地址时先报错——别下载几十 MB 音频才发现配置无效
+    if (!/^https?:\/\//i.test(String(settings.asrEndpoint).trim())) {
+      throw new VideoSummaryError('FETCH_FAILED', 'ASR 端点地址无效（需 http(s) 开头）');
+    }
     // 注意：cid 可能属于别的视频（字幕路径会内部纠正但抛错时拿不到修正值）——
     // ASR 侧必须自行按 view API 权威解析，不能用这里的入参 cid
     const t = await transcribeBilibiliAudio(req.videoId, req.p ?? 1, settings, fetch, progress, req.pageTitle ?? req.title, fetchAudio);

@@ -181,17 +181,27 @@ export async function transcribeWhisper(
   fd.append('model', settings.asrModel || 'whisper-large-v3-turbo');
   fd.append('response_format', 'verbose_json');
   const url = `${String(settings.asrEndpoint ?? '').replace(/\/+$/, '')}/audio/transcriptions`;
-  let res: Response;
-  try {
-    const fetcher_ = fetcher;
-    res = await fetcher_(url, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${settings.asrApiKey}` },
-      body: fd,
-      signal: AbortSignal.timeout(300_000), // 长音频转写可能要几分钟
-    });
-  } catch (e) {
-    throw new VideoSummaryError('FETCH_FAILED', `语音识别请求失败: ${String((e as Error)?.message ?? e).slice(0, 200)}`);
+  const host = (() => { try { return new URL(url).host; } catch { return url.slice(0, 60) || '(空端点)'; } })();
+  // 网络层失败（Failed to fetch：端点不可达/代理断流）重试一次——上传 8MB 分片
+  // 走代理时偶发 socket 级中断，重试成本远低于整段重来
+  let res: Response | null = null;
+  let netErr = '';
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    try {
+      res = await fetcher(url, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${settings.asrApiKey}` },
+        body: fd,
+        signal: AbortSignal.timeout(300_000), // 长音频转写可能要几分钟
+      });
+      break;
+    } catch (e) {
+      netErr = String((e as Error)?.message ?? e).slice(0, 200);
+      if (attempt < 2) await new Promise(r => setTimeout(r, 1500));
+    }
+  }
+  if (!res) {
+    throw new VideoSummaryError('FETCH_FAILED', `语音识别请求失败(${host}): ${netErr}——检查 ASR 端点地址与代理连通性`);
   }
   if (!res.ok) {
     let detail = '';
