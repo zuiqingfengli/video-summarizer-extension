@@ -79,6 +79,7 @@
   "progTranscript": { "message": "Fetching captions…" },
   "progAsrDown": { "message": "No captions — downloading audio…" },
   "progAsrTrans": { "message": "Transcribing speech to captions (~1-3 min)…" },
+  "progAsrChunk": { "message": "Transcribing audio chunk $1/$2 (long video split)…", "placeholders": { "i": { "content": "$1" }, "n": { "content": "$2" } } },
   "progNotes": { "message": "Summarizing chunk $1/$2…", "placeholders": { "i": { "content": "$1" }, "n": { "content": "$2" } } },
   "progReduce": { "message": "Generating final summary…" },
   "labelCustomPrompt": { "message": "Custom instructions (optional)" },

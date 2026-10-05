@@ -4,40 +4,111 @@ import { VideoSummaryError } from '../types';
 // Groq Whisper 单请求上限 25MB；低码率音频 ~0.5-1MB/分钟，留 1MB 余量
 export const ASR_MAX_BYTES = 24 * 1024 * 1024;
 
-// playurl 取 DASH 音频流地址：fnval=4048 请求全部 DASH 格式；
-// 选最低码率音频（ASR 不需要音质，体积最小=可覆盖更长视频）
+// platform 必须 pc——html5 返回的是 durl 渐进 MP4（含视频流，体积大），
+// pc 才给 DASH 音频流；fnval=4048 声明全格式，个别视频缺 dash 时退到 16 再试
+const PLAYURL_VARIANTS = ['fnval=4048&platform=pc', 'fnval=16&platform=pc', 'fnval=16'];
+
+interface PlayurlData { audioUrl?: string; durationSec: number; keys: string }
+
+function pickAudio(data: any): PlayurlData {
+  const durationSec = Number(data?.timelength) / 1000 || Number(data?.dash?.duration) || 0;
+  const audios: any[] = Array.isArray(data?.dash?.audio) ? data.dash.audio : [];
+  const best = audios
+    .map(a => a?.baseUrl ?? a?.base_url ?? a?.backupUrl?.[0] ?? a?.backup_url?.[0])
+    .filter(u => typeof u === 'string' && u)
+    // 按原数组顺序已大致码率升序；显式按 bandwidth 排更稳
+    .map((u, i) => ({ u, bw: Number(audios[i]?.bandwidth) || Infinity }))
+    .sort((a, b) => a.bw - b.bw)[0]?.u;
+  return {
+    audioUrl: best,
+    durationSec,
+    keys: Object.keys(data ?? {}).join(','),
+  };
+}
+
+// playurl 取 DASH 音频流地址并下载；返回音频与视频时长（切片 offset 估算用）
 export async function fetchBilibiliAudio(
   bvid: string, cid: number, fetcher: typeof fetch = fetch,
-): Promise<Blob> {
-  const res = await fetcher(
-    `https://api.bilibili.com/x/player/playurl?bvid=${bvid}&cid=${cid}&fnval=4048&platform=html5`,
-    { credentials: 'include' },
-  );
-  if (!res.ok) throw new VideoSummaryError('FETCH_FAILED', `playurl ${res.status}`);
-  let j: any;
-  try {
-    j = await res.json();
-  } catch {
-    throw new VideoSummaryError('FETCH_FAILED', 'playurl 响应解析失败');
+): Promise<{ blob: Blob; durationSec: number }> {
+  let last: PlayurlData = { durationSec: 0, keys: '' };
+  for (const q of PLAYURL_VARIANTS) {
+    const res = await fetcher(
+      `https://api.bilibili.com/x/player/playurl?bvid=${bvid}&cid=${cid}&${q}`,
+      { credentials: 'include' },
+    );
+    if (!res.ok) throw new VideoSummaryError('FETCH_FAILED', `playurl ${res.status}`);
+    let j: any;
+    try {
+      j = await res.json();
+    } catch {
+      throw new VideoSummaryError('FETCH_FAILED', 'playurl 响应解析失败');
+    }
+    if (j?.code !== 0) throw new VideoSummaryError('FETCH_FAILED', `playurl code=${j?.code}`);
+    last = pickAudio(j?.data);
+    if (last.audioUrl) break;
   }
-  if (j?.code !== 0) throw new VideoSummaryError('FETCH_FAILED', `playurl code=${j?.code}`);
-  const audios: any[] = Array.isArray(j?.data?.dash?.audio) ? j.data.dash.audio : [];
-  const best = audios
-    .filter(a => typeof a?.baseUrl === 'string' && a.baseUrl)
-    .sort((a, b) => (Number(a?.bandwidth) || Infinity) - (Number(b?.bandwidth) || Infinity))[0];
-  if (!best) throw new VideoSummaryError('FETCH_FAILED', '视频无可用音频流');
+  if (!last.audioUrl) {
+    // 错误信息携带 data 键形——下次错配可直接从消息诊断（dash/durl/空 data 一目了然）
+    throw new VideoSummaryError('FETCH_FAILED', `视频无可用音频流(data:${last.keys || '空'})`);
+  }
   // bilivideo CDN 校验 Referer，必须是 bilibili.com 域
-  const audioRes = await fetcher(String(best.baseUrl), {
+  const audioRes = await fetcher(last.audioUrl, {
     credentials: 'include',
     referrer: 'https://www.bilibili.com/',
   });
   if (!audioRes.ok) throw new VideoSummaryError('FETCH_FAILED', `音频下载失败 ${audioRes.status}`);
   const blob = await audioRes.blob();
   if (!blob.size) throw new VideoSummaryError('FETCH_FAILED', '音频下载为空');
-  if (blob.size > ASR_MAX_BYTES) {
-    throw new VideoSummaryError('FETCH_FAILED', '视频音频过大，语音识别暂不支持超长视频');
+  return { blob, durationSec: last.durationSec };
+}
+
+// DASH 音频是 fragmented MP4：[ftyp][moov]=init 段，此后每个 moof 起一片媒体段。
+// 长视频音频超 Whisper 25MB 时按 moof 边界切片：init + 连续媒体段 = 合法 m4a；
+// 各片时间偏移 = 已消耗媒体字节比例 × 总时长（音频近似恒定码率，足够准确）
+export function splitFmp4(
+  buf: ArrayBuffer, maxBytes: number, durationSec: number,
+): { blob: Blob; offsetSec: number }[] {
+  if (buf.byteLength <= maxBytes) return [{ blob: new Blob([buf]), offsetSec: 0 }];
+  const u8 = new Uint8Array(buf);
+  const dv = new DataView(buf);
+  const bounds: number[] = []; // 每个 moof 的起始位置
+  let pos = 0, initEnd = 0;
+  while (pos + 8 <= u8.byteLength) {
+    let size = dv.getUint32(pos);
+    const type = String.fromCharCode(u8[pos + 4], u8[pos + 5], u8[pos + 6], u8[pos + 7]);
+    if (size === 1) size = Number(dv.getBigUint64(pos + 8)); // largesize
+    else if (size === 0) size = u8.byteLength - pos; // 延伸到文件尾
+    if (size < 8 || pos + size > u8.byteLength) break;
+    if (type === 'moof') bounds.push(pos);
+    if (initEnd === 0 && type !== 'ftyp' && type !== 'styp' && type !== 'moov') initEnd = pos;
+    pos += size;
   }
-  return blob;
+  // 非 fMP4（普通 m4a）或无法解析：整段超上限——交给上层报错而非乱切
+  if (!bounds.length || !initEnd) {
+    throw new VideoSummaryError('FETCH_FAILED', '音频格式不支持分片且超过大小限制');
+  }
+  const init = u8.slice(0, initEnd);
+  const mediaTotal = u8.byteLength - initEnd;
+  const chunks: { blob: Blob; offsetSec: number }[] = [];
+  let i = 0, consumed = 0;
+  while (i < bounds.length) {
+    let j = i;
+    // 逐片段尝试纳入本 chunk：纳入片段 j 后的字节 = init + bounds[i]..segEnd
+    while (j < bounds.length) {
+      const segEnd = j + 1 < bounds.length ? bounds[j + 1] : u8.byteLength;
+      const chunkEnd = init.length + segEnd - bounds[i];
+      if (j > i && chunkEnd > maxBytes) break; // 再加片段就超限，收尾
+      j++;
+      if (chunkEnd > maxBytes) break; // 首段就超限也至少带一片（防死循环）
+    }
+    const end = j < bounds.length ? bounds[j] : u8.byteLength;
+    const media = u8.slice(bounds[i], end);
+    const offsetSec = durationSec > 0 ? (consumed / mediaTotal) * durationSec : 0;
+    chunks.push({ blob: new Blob([init, media]), offsetSec });
+    consumed += media.byteLength;
+    i = j;
+  }
+  return chunks;
 }
 
 // OpenAI 兼容 /audio/transcriptions（Groq Whisper、OpenAI Whisper 等）
@@ -89,15 +160,26 @@ export async function transcribeWhisper(
   return { segments, language: typeof j?.language === 'string' ? j.language : undefined };
 }
 
-// 顶层入口：B站音频 → Whisper 转写 → TranscriptResult（与字幕路径产物同构，下游无感）
+// 顶层入口：B站音频 → （超限按 fMP4 边界分片）→ Whisper 逐片转写合并 → TranscriptResult
 export async function transcribeBilibiliAudio(
   bvid: string, cid: number,
   settings: Pick<Settings, 'asrEndpoint' | 'asrApiKey' | 'asrModel'>,
   fetcher: typeof fetch = fetch, progress?: ProgressReporter,
 ): Promise<TranscriptResult> {
   progress?.({ stage: 'asr', i: 1, n: 2 });
-  const audio = await fetchBilibiliAudio(bvid, cid, fetcher);
-  progress?.({ stage: 'asr', i: 2, n: 2 });
-  const { segments, language } = await transcribeWhisper(audio, settings, fetcher);
+  const { blob, durationSec } = await fetchBilibiliAudio(bvid, cid, fetcher);
+  const chunks = splitFmp4(await blob.arrayBuffer(), ASR_MAX_BYTES, durationSec);
+  const segments: TranscriptSegment[] = [];
+  let language: string | undefined;
+  for (let k = 0; k < chunks.length; k++) {
+    progress?.(chunks.length > 1
+      ? { stage: 'asr_chunk', i: k + 1, n: chunks.length }
+      : { stage: 'asr', i: 2, n: 2 });
+    const r = await transcribeWhisper(chunks[k].blob, settings, fetcher);
+    language ||= r.language;
+    for (const s of r.segments) segments.push({ ...s, start: s.start + chunks[k].offsetSec });
+    // Groq 免费档限 RPM——多片串行间隔 800ms，避免触发限流
+    if (k + 1 < chunks.length) await new Promise(r2 => setTimeout(r2, 800));
+  }
   return { videoId: bvid, title: '', trackKind: 'auto', language, segments };
 }

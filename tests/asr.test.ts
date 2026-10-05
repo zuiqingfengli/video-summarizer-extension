@@ -1,18 +1,19 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { ASR_MAX_BYTES, fetchBilibiliAudio, transcribeWhisper, transcribeBilibiliAudio } from '../lib/asr/bilibili';
+import { ASR_MAX_BYTES, fetchBilibiliAudio, splitFmp4, transcribeWhisper, transcribeBilibiliAudio } from '../lib/asr/bilibili';
 import { defaultFetchTranscript } from '../lib/summarize-service';
 import { DEFAULT_SETTINGS } from '../lib/settings';
 import type { Settings } from '../lib/types';
 
-const playurlJson = (audios: any[]) => ({
-  ok: true, json: async () => ({ code: 0, data: { dash: { audio: audios } } }),
+const playurlJson = (audios: any[], extra: any = {}) => ({
+  ok: true, json: async () => ({ code: 0, data: { timelength: 120_000, dash: { audio: audios }, ...extra } }),
 });
 
 describe('fetchBilibiliAudio', () => {
-  it('选最低码率音频流并下载', async () => {
+  it('选最低码率音频流并下载；duration 取自 timelength', async () => {
     const fetcher = vi.fn(async (url: any, init: any) => {
       const u = String(url);
       if (u.includes('/playurl')) {
+        expect(u).toContain('platform=pc'); // html5 平台只给 durl 不给 DASH——必须 pc
         return playurlJson([
           { bandwidth: 132000, baseUrl: 'https://upos.bilivideo.com/high.m4a' },
           { bandwidth: 66000, baseUrl: 'https://upos.bilivideo.com/low.m4a' },
@@ -22,8 +23,37 @@ describe('fetchBilibiliAudio', () => {
       expect(init.referrer).toBe('https://www.bilibili.com/'); // CDN Referer 校验
       return { ok: true, blob: async () => new Blob(['audio-bytes']) } as any;
     });
-    const blob = await fetchBilibiliAudio('BV1', 42, fetcher as any);
+    const { blob, durationSec } = await fetchBilibiliAudio('BV1', 42, fetcher as any);
     expect(blob.size).toBeGreaterThan(0);
+    expect(durationSec).toBe(120);
+  });
+
+  it('baseUrl 缺失时回退 backupUrl/base_url', async () => {
+    const fetcher = vi.fn(async (url: any) => {
+      if (String(url).includes('/playurl')) {
+        return playurlJson([{ bandwidth: 1, backupUrl: ['https://b/m.m4a'] }]) as any;
+      }
+      expect(String(url)).toBe('https://b/m.m4a');
+      return { ok: true, blob: async () => new Blob(['a']) } as any;
+    });
+    const { blob } = await fetchBilibiliAudio('BV1', 1, fetcher as any);
+    expect(blob.size).toBe(1);
+  });
+
+  it('首个变体无 dash.audio 时尝试下一变体', async () => {
+    let playurlCalls = 0;
+    const fetcher = vi.fn(async (url: any) => {
+      const u = String(url);
+      if (u.includes('/playurl')) {
+        playurlCalls++;
+        // 第一个变体（4048）不给 dash，第二个（16）给
+        if (u.includes('fnval=4048')) return { ok: true, json: async () => ({ code: 0, data: {} }) } as any;
+        return playurlJson([{ bandwidth: 1, baseUrl: 'https://x/m.m4a' }]) as any;
+      }
+      return { ok: true, blob: async () => new Blob(['a']) } as any;
+    });
+    await fetchBilibiliAudio('BV1', 1, fetcher as any);
+    expect(playurlCalls).toBe(2);
   });
 
   it('playurl 非 0 code → FETCH_FAILED', async () => {
@@ -31,17 +61,56 @@ describe('fetchBilibiliAudio', () => {
     await expect(fetchBilibiliAudio('BV1', 1, fetcher as any)).rejects.toMatchObject({ code: 'FETCH_FAILED' });
   });
 
-  it('无音频流 → FETCH_FAILED', async () => {
-    const fetcher = vi.fn(async () => playurlJson([]) as any);
-    await expect(fetchBilibiliAudio('BV1', 1, fetcher as any)).rejects.toMatchObject({ code: 'FETCH_FAILED' });
+  it('全部变体无音频 → FETCH_FAILED 且消息携带 data 键形', async () => {
+    const fetcher = vi.fn(async () => ({ ok: true, json: async () => ({ code: 0, data: { durl: [] } }) }) as any);
+    await expect(fetchBilibiliAudio('BV1', 1, fetcher as any))
+      .rejects.toMatchObject({ code: 'FETCH_FAILED', message: expect.stringContaining('durl') });
+  });
+});
+
+describe('splitFmp4（fMP4 分片）', () => {
+  // 构造 box：size(4B BE) + type(4B) + payload
+  const box = (type: string, payloadLen: number) => {
+    const b = new Uint8Array(8 + payloadLen);
+    new DataView(b.buffer).setUint32(0, 8 + payloadLen);
+    b.set([...type].map(c => c.charCodeAt(0)), 4);
+    return b;
+  };
+  const concat = (...parts: Uint8Array[]) => {
+    const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+    let o = 0;
+    for (const p of parts) { out.set(p, o); o += p.length; }
+    return out;
+  };
+  // ftyp(100) + moov(200) + N×[moof(10) + mdat(30)]；init=316B，每媒体对 56B
+  const fmp4 = (pairs: number) => concat(
+    box('ftyp', 100), box('moov', 200),
+    ...Array.from({ length: pairs }, () => concat(box('moof', 10), box('mdat', 30))),
+  );
+
+  it('未超限整段返回', () => {
+    const buf = fmp4(4).buffer;
+    const chunks = splitFmp4(buf, buf.byteLength + 1, 100);
+    expect(chunks).toHaveLength(1);
+    expect(chunks[0].offsetSec).toBe(0);
   });
 
-  it('音频超过大小上限 → FETCH_FAILED（不浪费 ASR 请求）', async () => {
-    const fetcher = vi.fn(async (url: any) => {
-      if (String(url).includes('/playurl')) return playurlJson([{ bandwidth: 1, baseUrl: 'https://x/m.m4a' }]) as any;
-      return { ok: true, blob: async () => ({ size: ASR_MAX_BYTES + 1 }) } as any;
-    });
-    await expect(fetchBilibiliAudio('BV1', 1, fetcher as any)).rejects.toMatchObject({ code: 'FETCH_FAILED' });
+  it('超限按 moof 边界切片：每片带 init 段，offset 按媒体字节比例×时长', () => {
+    // init=316，媒体 4×56=224B；maxBytes=372 → 每 chunk 恰装 init+1 对（316+56=372）
+    const chunks = splitFmp4(fmp4(4).buffer, 372, 224);
+    expect(chunks).toHaveLength(4);
+    expect(chunks.map(c => c.offsetSec)).toEqual([0, 56, 112, 168]);
+    for (const c of chunks) expect(c.blob.size).toBe(372);
+  });
+
+  it('首个媒体段就超限也至少带一片（防死循环）', () => {
+    const chunks = splitFmp4(fmp4(4).buffer, 320, 100); // init 316 + 56 > 320
+    expect(chunks.length).toBeGreaterThanOrEqual(1);
+  });
+
+  it('非 fMP4 且超限 → FETCH_FAILED', () => {
+    const plain = new Uint8Array(1000); // 无合法 box
+    expect(() => splitFmp4(plain.buffer, 100, 10)).toThrowError(expect.objectContaining({ code: 'FETCH_FAILED' }));
   });
 });
 
@@ -107,6 +176,40 @@ describe('transcribeBilibiliAudio（ASR 兜底集成）', () => {
     expect(t.trackKind).toBe('auto');
     expect(progress).toHaveBeenCalledWith({ stage: 'asr', i: 1, n: 2 });
     expect(progress).toHaveBeenCalledWith({ stage: 'asr', i: 2, n: 2 });
+  });
+
+  it('超限音频分片转写：各片 start 叠加 offset，报 asr_chunk 进度', async () => {
+    // 25MB fMP4：init + 3 段大媒体 → 24MB 上限切多片
+    const box = (type: string, payloadLen: number) => {
+      const b = new Uint8Array(8 + payloadLen);
+      new DataView(b.buffer).setUint32(0, 8 + payloadLen);
+      b.set([...type].map(c => c.charCodeAt(0)), 4);
+      return b;
+    };
+    const concat = (...parts: Uint8Array[]) => {
+      const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+      let o = 0;
+      for (const p of parts) { out.set(p, o); o += p.length; }
+      return out;
+    };
+    const mdat = 13 * 1024 * 1024; // 每片 13MB：两片 26MB>24MB → 每 chunk 恰一片，共 3 片
+    const big = concat(box('ftyp', 100), box('moov', 200), box('moof', 10), box('mdat', mdat), box('moof', 10), box('mdat', mdat), box('moof', 10), box('mdat', mdat));
+    const progress = vi.fn();
+    const fetcher = vi.fn(async (url: any) => {
+      const u = String(url);
+      if (u.includes('/playurl')) return playurlJson([{ bandwidth: 1, baseUrl: 'https://x/m.m4a' }]) as any;
+      if (u === 'https://x/m.m4a') return { ok: true, blob: async () => new Blob([big]) } as any;
+      // whisper：每片返回 1 条 segment
+      return { ok: true, json: async () => ({ segments: [{ start: 0, end: 10, text: 'chunk' }] }) } as any;
+    });
+    const t = await transcribeBilibiliAudio('BV1', 1,
+      { asrEndpoint: 'https://e', asrApiKey: 'k', asrModel: 'm' }, fetcher as any, progress);
+    expect(t.segments).toHaveLength(3);
+    // timelength=120s：媒体总量≈3×9MB → offset≈0/40/80，第二片 start 应 >0
+    expect(t.segments[0].start).toBe(0);
+    expect(t.segments[1].start).toBeGreaterThan(30);
+    expect(t.segments[2].start).toBeGreaterThan(t.segments[1].start);
+    expect(progress).toHaveBeenCalledWith(expect.objectContaining({ stage: 'asr_chunk' }));
   });
 });
 

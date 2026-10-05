@@ -348,6 +348,10 @@ export class SummaryPanel {
       hint.textContent = t('progNotes', [String(info.i), String(info.n)]);
       return;
     }
+    if (info.stage === 'asr_chunk' && info.i != null && info.n != null) {
+      hint.textContent = t('progAsrChunk', [String(info.i), String(info.n)]);
+      return;
+    }
     if (info.stage === 'asr') {
       hint.textContent = t(info.i === 2 ? 'progAsrTrans' : 'progAsrDown');
       return;
