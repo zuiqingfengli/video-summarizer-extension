@@ -1,4 +1,4 @@
-import type { LLMProvider, Prompt, Summary, TranscriptResult, TranscriptSegment } from '../types';
+import type { LLMProvider, ProgressReporter, Prompt, Summary, TranscriptResult, TranscriptSegment } from '../types';
 import { VideoSummaryError } from '../types';
 import { CHUNK_MAX, SINGLE_CALL_MAX, chunkSegments, formatSegments } from './transcript';
 import { buildFinalPrompt, buildNotesPrompt, buildReducePrompt, buildRepairPrompt } from './prompt';
@@ -7,19 +7,34 @@ import { parseSummaryJson, snapChapters } from './parse';
 interface Limits { singleCallMax: number; chunkMax: number }
 const DEFAULT_LIMITS: Limits = { singleCallMax: SINGLE_CALL_MAX, chunkMax: CHUNK_MAX };
 
+export interface SummarizeOpts {
+  customPrompt?: string;          // 附加到最终总结的要求
+  onProgress?: ProgressReporter;  // 阶段进度（transcript 由调用方上报）
+  onDelta?: (text: string) => void; // 最终总结的流式增量（provider 不支持则退化 complete）
+}
+
 export async function summarizeTranscript(
-  provider: LLMProvider, t: TranscriptResult, lang: 'zh' | 'en', limits: Partial<Limits> = {},
+  provider: LLMProvider, t: TranscriptResult, lang: 'zh' | 'en',
+  limits: Partial<Limits> = {}, opts: SummarizeOpts = {},
 ): Promise<Summary> {
   if (!t.segments.length) throw new VideoSummaryError('NO_CAPTIONS', '字幕内容为空');
   const { singleCallMax, chunkMax } = { ...DEFAULT_LIMITS, ...limits };
+  // 最终一次调用：有流式实现且上层要了 delta 就走 stream，否则 complete
+  const runFinal = (prompt: Prompt): Promise<string> =>
+    opts.onDelta && provider.stream ? provider.stream(prompt, opts.onDelta) : provider.complete(prompt);
+  const final = (prompt: Prompt, segs: TranscriptSegment[]) =>
+    callAndParse(provider, runFinal, prompt, segs, lang);
+
   const full = formatSegments(t.segments);
   if (full.length <= singleCallMax) {
-    return callAndParse(provider, buildFinalPrompt(full, lang), t.segments, lang);
+    opts.onProgress?.({ stage: 'reduce' });
+    return final(buildFinalPrompt(full, lang, opts.customPrompt), t.segments);
   }
   const chunks = chunkSegments(t.segments, chunkMax);
   // 只切出 1 块时等价于单次调用，跳过 notes+reduce 节省两次请求
   if (chunks.length === 1) {
-    return callAndParse(provider, buildFinalPrompt(chunks[0].text, lang), t.segments, lang);
+    opts.onProgress?.({ stage: 'reduce' });
+    return final(buildFinalPrompt(chunks[0].text, lang, opts.customPrompt), t.segments);
   }
   // notes 分批并发：长视频从 N 次串行降为 N/3 轮；限流 3 防端点/本地模型被打爆
   const CONCURRENCY = 3;
@@ -28,8 +43,10 @@ export async function summarizeTranscript(
     const batch = chunks.slice(i, i + CONCURRENCY);
     notes.push(...await Promise.all(batch.map((c, j) =>
       provider.complete(buildNotesPrompt(c, i + j + 1, chunks.length, lang)))));
+    opts.onProgress?.({ stage: 'notes', i: notes.length, n: chunks.length });
   }
-  return callAndParse(provider, buildReducePrompt(notes.join('\n\n'), lang), t.segments, lang);
+  opts.onProgress?.({ stage: 'reduce' });
+  return final(buildReducePrompt(notes.join('\n\n'), lang, opts.customPrompt), t.segments);
 }
 
 // 合法但语义为空的 JSON（'{}' 等，内容过滤/模型跑偏 schema 的常见失败模式）
@@ -40,8 +57,12 @@ function tryParse(raw: string, segs: TranscriptSegment[]): Summary {
   return s;
 }
 
-async function callAndParse(provider: LLMProvider, prompt: Prompt, segs: TranscriptSegment[], lang: 'zh' | 'en'): Promise<Summary> {
-  const raw = await provider.complete(prompt);
+// callLLM 封装最终调用（complete 或 stream）；repair 始终走 complete（短调用流式无意义）
+async function callAndParse(
+  provider: LLMProvider, callLLM: (prompt: Prompt) => Promise<string>,
+  prompt: Prompt, segs: TranscriptSegment[], lang: 'zh' | 'en',
+): Promise<Summary> {
+  const raw = await callLLM(prompt);
   const degraded: Summary = { tldr: '', keyPoints: [], chapters: [], rawText: raw };
   try {
     return tryParse(raw, segs);

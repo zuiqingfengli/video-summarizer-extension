@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { shareSummaryToTelegraph } from '../lib/share';
 import { handleShare, handleSummarize } from '../lib/summarize-service';
+import { DEFAULT_SETTINGS } from '../lib/settings';
 import { fakeStorage } from './fakes';
 import type { LLMProvider, Summary, TranscriptResult } from '../lib/types';
 
@@ -81,7 +82,7 @@ describe('handleShare', () => {
   };
   const deps = (storage: any) => ({
     fetchTranscript: vi.fn(async () => tr),
-    getSettings: async () => ({ providerMode: 'auto' as const, endpoint: '', apiKey: '', model: '', summaryLanguage: 'zh' as const, panelDefaultOpen: false, autoSummarize: false }),
+    getSettings: async () => ({ ...DEFAULT_SETTINGS, endpoint: '', apiKey: '', model: '' }),
     resolveProvider: async () => okProvider,
     storage,
   });

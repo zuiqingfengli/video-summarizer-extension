@@ -32,6 +32,11 @@ async function load() {
   $('lang').value = s.summaryLanguage;
   ($('panelOpen') as unknown as HTMLInputElement).checked = s.panelDefaultOpen;
   ($('autoSum') as unknown as HTMLInputElement).checked = s.autoSummarize;
+  ($('customPrompt') as unknown as HTMLTextAreaElement).value = s.customPrompt;
+  ($('asrEnable') as unknown as HTMLInputElement).checked = s.asrEnabled;
+  $('asrEndpoint').value = s.asrEndpoint;
+  $('asrApiKey').value = s.asrApiKey;
+  $('asrModel').value = s.asrModel;
   const preset = $('preset') as unknown as HTMLSelectElement;
   preset.value = [...preset.options].some(o => o.value === s.endpoint) ? s.endpoint : '';
 }
@@ -48,8 +53,17 @@ $('save').addEventListener('click', async () => {
     summaryLanguage: $('lang').value as 'zh' | 'en',
     panelDefaultOpen: ($('panelOpen') as unknown as HTMLInputElement).checked,
     autoSummarize: ($('autoSum') as unknown as HTMLInputElement).checked,
+    customPrompt: ($('customPrompt') as unknown as HTMLTextAreaElement).value.trim(),
+    asrEnabled: ($('asrEnable') as unknown as HTMLInputElement).checked,
+    asrEndpoint: $('asrEndpoint').value.trim(),
+    asrApiKey: $('asrApiKey').value.trim(),
+    asrModel: $('asrModel').value.trim(),
   };
   if (settings.endpoint && !endpointOrigin(settings.endpoint)) {
+    showStatus(t('errEndpoint'), '#d97706');
+    return;
+  }
+  if (settings.asrEnabled && settings.asrEndpoint && !endpointOrigin(settings.asrEndpoint)) {
     showStatus(t('errEndpoint'), '#d97706');
     return;
   }
@@ -59,6 +73,11 @@ $('save').addEventListener('click', async () => {
     let permissionNote = '';
     if (settings.apiKey && settings.endpoint) {
       const granted = await ensureEndpointPermission(settings.endpoint);
+      if (!granted) permissionNote = t('warnPerm');
+    }
+    // ASR 端点同样走 optional host permission 按需申请
+    if (settings.asrEnabled && settings.asrApiKey && settings.asrEndpoint) {
+      const granted = await ensureEndpointPermission(settings.asrEndpoint);
       if (!granted) permissionNote = t('warnPerm');
     }
     const res = await browser.runtime.sendMessage({ type: 'SAVE_SETTINGS', settings }) as { ok?: boolean } | undefined;

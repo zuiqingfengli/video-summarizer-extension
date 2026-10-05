@@ -75,5 +75,18 @@
   "warnPerm": { "message": " (endpoint permission not granted; BYOK may fail)" },
   "warnIncomplete": { "message": ", but BYOK config is incomplete" },
   "clearedN": { "message": "Cleared $1 cache entries", "placeholders": { "n": { "content": "$1" } } },
-  "errClear": { "message": "Clear failed" }
+  "errClear": { "message": "Clear failed" },
+  "progTranscript": { "message": "Fetching captions…" },
+  "progAsrDown": { "message": "No captions — downloading audio…" },
+  "progAsrTrans": { "message": "Transcribing speech to captions (~1-3 min)…" },
+  "progNotes": { "message": "Summarizing chunk $1/$2…", "placeholders": { "i": { "content": "$1" }, "n": { "content": "$2" } } },
+  "progReduce": { "message": "Generating final summary…" },
+  "labelCustomPrompt": { "message": "Custom instructions (optional)" },
+  "hintCustomPrompt": { "message": "Appended to the summary prompt, e.g. “focus on technical details”, “be more concise”" },
+  "optAsr": { "message": "No-captions fallback (Whisper ASR)" },
+  "labelAsrEnable": { "message": "Transcribe audio when a video has no captions (Bilibili only)" },
+  "labelAsrEndpoint": { "message": "ASR Endpoint" },
+  "labelAsrApiKey": { "message": "ASR API Key" },
+  "labelAsrModel": { "message": "ASR model" },
+  "hintAsr": { "message": "Groq recommended: free key at console.groq.com; only used when no captions" }
 }

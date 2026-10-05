@@ -309,6 +309,53 @@ describe('问答历史持久化', () => {
   });
 });
 
+describe('进度 / 流式 / 自定义提示词接线', () => {
+  it('progress 回调贯穿：transcript 阶段 + stream delta 透传', async () => {
+    const streamProvider: LLMProvider = {
+      id: 'byok', isAvailable: async () => true,
+      complete: async () => 'unused',
+      stream: async (_p, onDelta) => {
+        onDelta('{"tldr":"T"');
+        return '{"tldr":"T","keyPoints":[],"chapters":[]}';
+      },
+    };
+    const progress = vi.fn();
+    const d = deps({ resolveProvider: async () => streamProvider });
+    const r = await handleSummarize({ source: 'youtube', videoId: 'v1' }, d, progress);
+    expect(r.ok).toBe(true);
+    expect(progress).toHaveBeenCalledWith({ stage: 'transcript' });
+    expect(progress).toHaveBeenCalledWith({ stage: 'stream', delta: '{"tldr":"T"' });
+    expect(progress).toHaveBeenCalledWith(expect.objectContaining({ stage: 'reduce' }));
+  });
+
+  it('provider 无 stream → 仍走 complete，progress 只报阶段', async () => {
+    const progress = vi.fn();
+    const d = deps();
+    await handleSummarize({ source: 'youtube', videoId: 'v1' }, d, progress);
+    const stages = progress.mock.calls.map(c => c[0].stage);
+    expect(stages).toContain('transcript');
+    expect(stages).not.toContain('stream');
+  });
+
+  it('customPrompt 设置进入最终 prompt system', async () => {
+    const capProvider: LLMProvider = {
+      id: 'byok', isAvailable: async () => true,
+      complete: vi.fn(async () => JSON.stringify({ tldr: 'T', keyPoints: [], chapters: [] })),
+    };
+    const d = deps({
+      resolveProvider: async () => capProvider,
+      getSettings: async () => ({
+        providerMode: 'auto' as const, endpoint: '', apiKey: '', model: '',
+        summaryLanguage: 'zh' as const, panelDefaultOpen: false, autoSummarize: false,
+        customPrompt: '输出更精简', asrEnabled: false, asrEndpoint: '', asrApiKey: '', asrModel: '',
+      }),
+    });
+    await handleSummarize({ source: 'youtube', videoId: 'v1' }, d);
+    const sys = (capProvider.complete as any).mock.calls[0][0].system as string;
+    expect(sys).toContain('输出更精简');
+  });
+});
+
 describe('verdict 透传', () => {
   it('verdict 字段进入 summary 并随缓存持久化', async () => {
     const vp: LLMProvider = {

@@ -9,6 +9,11 @@ export const DEFAULT_SETTINGS: Settings = Object.freeze({
   summaryLanguage: 'zh',
   panelDefaultOpen: false,
   autoSummarize: false,
+  customPrompt: '',
+  asrEnabled: false,
+  asrEndpoint: 'https://api.groq.com/openai/v1',
+  asrApiKey: '',
+  asrModel: 'whisper-large-v3-turbo',
 });
 const KEY = 'settings';
 
@@ -27,6 +32,11 @@ export async function saveSettings(s: Settings, storage: KVStore = browser.stora
     summaryLanguage: s?.summaryLanguage === 'en' ? 'en' : 'zh',
     panelDefaultOpen: !!s?.panelDefaultOpen,
     autoSummarize: !!s?.autoSummarize,
+    customPrompt: typeof s?.customPrompt === 'string' ? s.customPrompt : '',
+    asrEnabled: !!s?.asrEnabled,
+    asrEndpoint: typeof s?.asrEndpoint === 'string' ? s.asrEndpoint : '',
+    asrApiKey: typeof s?.asrApiKey === 'string' ? s.asrApiKey : '',
+    asrModel: typeof s?.asrModel === 'string' ? s.asrModel : '',
   };
   await storage.set({ [KEY]: clean });
 }

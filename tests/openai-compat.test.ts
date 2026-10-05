@@ -59,6 +59,46 @@ describe('OpenAICompatProvider', () => {
       .rejects.toMatchObject({ code: 'LLM_FAILED' });
   });
 
+  it('stream: 解析 SSE 增量，onDelta 逐帧回调并返回完整文本', async () => {
+    const sse = [
+      'data: {"choices":[{"delta":{"content":"He"}}]}\n\n',
+      'data: {"choices":[{"delta":{"content":"llo"}}]}\n\n',
+      'data: {"choices":[{"delta":{}}]}\n\n', // 无 content 跳过
+      'data: {"choices":[{"delta":{"content":" world"}}]}\n\n',
+      'data: [DONE]\n\n',
+    ].join('');
+    const fetcher = vi.fn(async (_u: string, init: any) => {
+      expect(JSON.parse(init.body).stream).toBe(true); // 请求体带 stream:true
+      return new Response(sse, { status: 200 });
+    });
+    const p = new OpenAICompatProvider(cfg, fetcher as any);
+    const deltas: string[] = [];
+    const out = await p.stream!({ system: 's', user: 'u' }, d => deltas.push(d));
+    expect(out).toBe('Hello world');
+    expect(deltas).toEqual(['He', 'llo', ' world']);
+  });
+
+  it('stream: 半行 JSON 容错跳过，不中断读取', async () => {
+    const sse = 'data: {"choices":[{"delta":{"content":"a"}}\n\n' // 故意截断
+      + 'data: {"choices":[{"delta":{"content":"b"}}]}\n\n'
+      + 'data: [DONE]\n\n';
+    const fetcher = vi.fn(async () => new Response(sse, { status: 200 }));
+    const p = new OpenAICompatProvider(cfg, fetcher as any);
+    expect(await p.stream!({ system: '', user: '' }, () => {})).toBe('b');
+  });
+
+  it('stream: 非 2xx → LLM_FAILED', async () => {
+    const fetcher = vi.fn(async () => new Response('bad', { status: 500 }));
+    await expect(new OpenAICompatProvider(cfg, fetcher as any).stream!({ system: '', user: '' }, () => {}))
+      .rejects.toMatchObject({ code: 'LLM_FAILED' });
+  });
+
+  it('stream: 无增量产出 → LLM_FAILED 空结果', async () => {
+    const fetcher = vi.fn(async () => new Response('data: [DONE]\n\n', { status: 200 }));
+    await expect(new OpenAICompatProvider(cfg, fetcher as any).stream!({ system: '', user: '' }, () => {}))
+      .rejects.toMatchObject({ code: 'LLM_FAILED' });
+  });
+
   it('invokes fetcher with undefined this (native fetch requires global this)', async () => {
     // 模拟原生 fetch 的 Illegal invocation：非 undefined 的 this 直接抛
     const fetcher = vi.fn(function (this: any) {

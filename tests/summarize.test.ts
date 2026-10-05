@@ -138,3 +138,51 @@ describe('summarizeTranscript', () => {
     expect(p.complete).not.toHaveBeenCalled();
   });
 });
+
+describe('进度 / 自定义提示词 / 流式', () => {
+  it('单调用路径上报 reduce 阶段', async () => {
+    const onProgress = vi.fn();
+    await summarizeTranscript(provider(() => okJson), t(5), 'zh', {}, { onProgress });
+    expect(onProgress).toHaveBeenCalledWith({ stage: 'reduce' });
+  });
+
+  it('map-reduce 路径按批次上报 notes i/n 与最终 reduce', async () => {
+    const tr = t(50);
+    const chunks = chunkSegments(tr.segments, 500);
+    const onProgress = vi.fn();
+    await summarizeTranscript(provider(() => okJson), tr, 'zh',
+      { singleCallMax: 100, chunkMax: 500 }, { onProgress });
+    const notesCalls = onProgress.mock.calls.map(c => c[0]).filter(i => i.stage === 'notes');
+    expect(notesCalls.at(-1)).toEqual({ stage: 'notes', i: chunks.length, n: chunks.length });
+    expect(onProgress).toHaveBeenCalledWith({ stage: 'reduce' });
+  });
+
+  it('customPrompt 追加到最终 prompt 的 system', async () => {
+    const p = provider(() => okJson);
+    await summarizeTranscript(p, t(5), 'zh', {}, { customPrompt: '侧重技术细节' });
+    const sys = (p.complete as any).mock.calls[0][0].system as string;
+    expect(sys).toContain('侧重技术细节');
+  });
+
+  it('provider.stream 存在且 onDelta 给出时走流式，delta 逐帧回调', async () => {
+    const deltas: string[] = [];
+    const stream = vi.fn(async (_p: any, onDelta: (d: string) => void) => {
+      for (const part of ['{"tldr":"T"', ',"keyPoints":[],"chapters":[]}']) onDelta(part);
+      return '{"tldr":"T","keyPoints":[],"chapters":[]}';
+    });
+    const p: LLMProvider = { id: 'fake', isAvailable: async () => true, complete: vi.fn(async () => okJson), stream };
+    const s = await summarizeTranscript(p, t(5), 'zh', {}, { onDelta: d => deltas.push(d) });
+    expect(s.tldr).toBe('T');
+    expect(stream).toHaveBeenCalledTimes(1);
+    expect(deltas.join('')).toBe('{"tldr":"T","keyPoints":[],"chapters":[]}');
+  });
+
+  it('provider 无 stream 时退化 complete（delta 空跑不报错）', async () => {
+    const p = provider(() => okJson);
+    const deltas: string[] = [];
+    const s = await summarizeTranscript(p, t(5), 'zh', {}, { onDelta: d => deltas.push(d) });
+    expect(s.tldr).toBe('T');
+    expect(p.complete).toHaveBeenCalledTimes(1);
+    expect(deltas).toHaveLength(0);
+  });
+});

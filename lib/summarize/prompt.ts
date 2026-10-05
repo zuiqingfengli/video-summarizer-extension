@@ -7,12 +7,15 @@ verdict 用「值得看：…」「选择性看：…」「可跳过：…」三
 chapters.ts 必须是字幕中出现的时间点，用秒数表示（例如字幕行 [1:23] 对应 ts:83，[1:02:03] 对应 ts:3723）。`;
 
 const LANG = { zh: '请用中文输出所有文本。', en: 'Write all output in English.' };
+// 自定义要求追加在 schema 之后（不覆盖输出结构，只调要求侧重）
+const customBlock = (custom?: string) =>
+  custom?.trim() ? `\n附加要求（在遵守上方 JSON 结构的前提下满足）：\n${custom.trim()}` : '';
 
-export function buildFinalPrompt(transcript: string, lang: 'zh' | 'en'): Prompt {
+export function buildFinalPrompt(transcript: string, lang: 'zh' | 'en', custom?: string): Prompt {
   return {
     system: `你是视频内容总结助手。用户给你带时间戳的视频字幕，字幕时间戳格式为 [mm:ss] 或 [h:mm:ss]（超过 1 小时）。
 ${LANG[lang]}
-${SCHEMA}`,
+${SCHEMA}${customBlock(custom)}`,
     user: `以下是完整字幕：\n${transcript}`,
   };
 }
@@ -25,11 +28,11 @@ export function buildNotesPrompt(chunk: TranscriptChunk | string, index: number,
   };
 }
 
-export function buildReducePrompt(notes: string, lang: 'zh' | 'en'): Prompt {
+export function buildReducePrompt(notes: string, lang: 'zh' | 'en', custom?: string): Prompt {
   return {
     system: `你是视频内容总结助手。用户给你一份按时间顺序的多段视频笔记。
 ${LANG[lang]}
-${SCHEMA}`,
+${SCHEMA}${customBlock(custom)}`,
     user: `以下是分段笔记，请合并为最终总结：\n${notes}`,
   };
 }

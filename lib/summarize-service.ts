@@ -1,11 +1,12 @@
 import { browser } from 'wxt/browser';
-import type { CacheMeta, KVStore, MindmapNode, Settings, Summary, TranscriptResult, TranscriptSegment, VideoRef } from './types';
+import type { CacheMeta, KVStore, MindmapNode, ProgressReporter, Settings, Summary, TranscriptResult, TranscriptSegment, VideoRef } from './types';
 import { VideoSummaryError } from './types';
 import { getSettings } from './settings';
 import { cacheKey, getCached, setCached } from './cache';
 import { resolveProvider, providerKeyHint } from './llm/router';
 import { fetchYouTubeTranscript, type CaptionTrack } from './extractors/youtube';
 import { fetchBilibiliTranscript, resolveBilibiliCid } from './extractors/bilibili';
+import { transcribeBilibiliAudio } from './asr/bilibili';
 import { summarizeTranscript } from './summarize';
 import { formatSegments } from './summarize/transcript';
 import { buildQaPrompt } from './summarize/qa-prompt';
@@ -25,7 +26,7 @@ export type SummarizeResponse =
   | { ok: false; code: string; message: string };
 
 export interface Deps {
-  fetchTranscript: (req: SummarizeRequest, settings: Settings) => Promise<TranscriptResult>;
+  fetchTranscript: (req: SummarizeRequest, settings: Settings, progress?: ProgressReporter) => Promise<TranscriptResult>;
   getSettings: () => Promise<Settings>;
   resolveProvider: typeof resolveProvider;
   storage: Pick<typeof browser.storage.local, 'get' | 'set' | 'remove'>;
@@ -33,7 +34,7 @@ export interface Deps {
 
 const ERROR_CODES = new Set(['NO_CAPTIONS', 'NEED_LOGIN', 'NO_PROVIDER', 'FETCH_FAILED', 'LLM_FAILED']);
 
-export const defaultFetchTranscript: Deps['fetchTranscript'] = async (req, settings) => {
+export const defaultFetchTranscript: Deps['fetchTranscript'] = async (req, settings, progress) => {
   if (req.source === 'youtube') {
     // 页面上下文已抓好的字幕段优先（timedtext 在 SW 无会话上下文会放空 body）；
     // 缺失时退回 SW 直接按 tracks 回源（测试/其他调用方路径）
@@ -59,8 +60,16 @@ export const defaultFetchTranscript: Deps['fetchTranscript'] = async (req, setti
   }
   // cid 缺失（页面状态脏/提取失败）时用 view API 按 bvid+p 解析，避免拿错视频字幕
   const cid = req.cid ?? await resolveBilibiliCid(req.videoId, req.p ?? 1);
-  const t = await fetchBilibiliTranscript(req.videoId, cid, fetch, req.p ?? 1);
-  return { ...t, resolvedCid: cid };
+  try {
+    const t = await fetchBilibiliTranscript(req.videoId, cid, fetch, req.p ?? 1);
+    return { ...t, resolvedCid: cid };
+  } catch (e) {
+    // 无字幕且配置了 ASR：B站音频流 → Whisper 转写兜底（YouTube 音频提取成本高，暂不兜底）
+    const noCaps = e instanceof VideoSummaryError && e.code === 'NO_CAPTIONS';
+    if (!noCaps || !settings.asrEnabled || !settings.asrApiKey || !settings.asrEndpoint) throw e;
+    const t = await transcribeBilibiliAudio(req.videoId, cid, settings, fetch, progress);
+    return { ...t, resolvedCid: cid };
+  }
 };
 
 // handleSummarize / handleAsk 共用的依赖组装与错误映射
@@ -83,7 +92,7 @@ const CACHE_SV = 2;
 const cacheTrusted = (hit: CacheMeta | null, source: string) =>
   !!hit?._vid && (source !== 'bilibili' || hit._sv === CACHE_SV);
 
-export async function handleSummarize(req: SummarizeRequest, deps?: Partial<Deps>): Promise<SummarizeResponse> {
+export async function handleSummarize(req: SummarizeRequest, deps?: Partial<Deps>, progress?: ProgressReporter): Promise<SummarizeResponse> {
   const d = buildDeps(deps);
   try {
     const settings = await d.getSettings();
@@ -102,8 +111,13 @@ export async function handleSummarize(req: SummarizeRequest, deps?: Partial<Deps
       else if (hit) return { ok: true, summary: hit, title: req.title ?? hit._title, debug: `cache:${key}`, fromCache: true };
     }
     const provider = await d.resolveProvider(settings);
-    const transcript = await d.fetchTranscript(req, settings);
-    const summary = await summarizeTranscript(provider, transcript, settings.summaryLanguage);
+    progress?.({ stage: 'transcript' });
+    const transcript = await d.fetchTranscript(req, settings, progress);
+    const summary = await summarizeTranscript(provider, transcript, settings.summaryLanguage, {}, {
+      customPrompt: settings.customPrompt,
+      onProgress: progress,
+      onDelta: progress ? delta => progress({ stage: 'stream', delta }) : undefined,
+    });
     // transcript 存入 SW 内存供问答/导出/导图复用（缓存命中路径不 fetch，也就无 transcript 可写）
     putTranscript(transcriptKey(req.source, req.videoId, req.cid, req.p), transcript);
     // 降级结果（rawText）可能是瞬时故障导致，不缓存——下次打开应重试

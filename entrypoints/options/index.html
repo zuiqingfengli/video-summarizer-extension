@@ -10,7 +10,8 @@ h1{font-size:18px;margin:0 0 4px}
 fieldset{margin-top:14px;border:1px solid var(--border);border-radius:12px;padding:16px 18px;background:var(--card)}
 legend{font-weight:600;font-size:13px;padding:0 8px}
 label{display:block;margin-top:12px;font-weight:500;font-size:13px}
-input[type=text],input[type=password],select{width:100%;padding:8px 10px;margin-top:5px;border:1px solid var(--border);border-radius:8px;background:var(--bg);color:var(--fg);font:inherit}
+input[type=text],input[type=password],select,textarea{width:100%;padding:8px 10px;margin-top:5px;border:1px solid var(--border);border-radius:8px;background:var(--bg);color:var(--fg);font:inherit}
+textarea{resize:vertical;min-height:56px}
 input:focus,select:focus{outline:none;border-color:var(--accent);box-shadow:0 0 0 2px color-mix(in srgb,var(--accent) 18%,transparent)}
 input[type=radio],input[type=checkbox]{accent-color:var(--accent);width:auto;margin-right:6px}
 button{padding:9px 22px;background:var(--accent);color:#fff;border:0;border-radius:8px;cursor:pointer;font:inherit;font-weight:500;transition:opacity .15s,transform .1s}
@@ -61,6 +62,16 @@ button.ghost:hover{background:var(--hover);opacity:1}
 <select id="lang"><option value="zh">中文</option><option value="en">English</option></select></label>
 <label><input type="checkbox" id="panelOpen"> <span data-i18n="labelPanelOpen"></span></label>
 <label><input type="checkbox" id="autoSum"> <span data-i18n="labelAutoSum"></span></label>
+<label><span data-i18n="labelCustomPrompt"></span>
+<textarea id="customPrompt" placeholder="如「侧重技术细节」「输出更精简」"></textarea>
+<span class="hint" data-i18n="hintCustomPrompt"></span></label>
+</fieldset>
+<fieldset><legend data-i18n="optAsr"></legend>
+<label><input type="checkbox" id="asrEnable"> <span data-i18n="labelAsrEnable"></span></label>
+<label><span data-i18n="labelAsrEndpoint"></span> <input id="asrEndpoint" type="text" placeholder="https://api.groq.com/openai/v1"></label>
+<label><span data-i18n="labelAsrApiKey"></span> <input id="asrApiKey" type="password" placeholder="gsk_..."></label>
+<label><span data-i18n="labelAsrModel"></span> <input id="asrModel" type="text" placeholder="whisper-large-v3-turbo"></label>
+<p class="hint" data-i18n="hintAsr"></p>
 </fieldset>
 <div class="btnrow">
 <button id="save" data-i18n="btnSave"></button>

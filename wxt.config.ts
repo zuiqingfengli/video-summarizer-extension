@@ -14,6 +14,8 @@ export default defineConfig({
       '*://*.youtube.com/*',
       '*://*.bilibili.com/*',
       '*://*.hdslb.com/*',
+      // B站音频 CDN（无字幕 ASR 兜底下载音轨；playurl 返回的 upos 域名在此域下）
+      '*://*.bilivideo.com/*',
       // Telegraph 分享发布（SW fetch 需要 host 权限；只发总结正文，不含密钥）
       '*://api.telegra.ph/*',
     ],

@@ -3,7 +3,7 @@ import { renderMindmapHtml, renderSummaryHtml, escapeHtml } from './render';
 import { errText, t } from '../i18n';
 import type { AskResponse, ExportResponse, MindmapResponse, QaHistoryResponse, ShareResponse, SummarizeResponse, TranscriptViewResponse } from '../summarize-service';
 import type { CaptionTrack } from '../extractors/youtube';
-import type { TranscriptSegment } from '../types';
+import type { ProgressInfo, TranscriptSegment } from '../types';
 import { fmtTs } from '../summarize/transcript';
 
 type SettingsResponse = { ok?: boolean; settings?: { panelDefaultOpen?: boolean; autoSummarize?: boolean } };
@@ -46,6 +46,7 @@ const CSS = `
 .vs-chapter b{font-weight:600}
 .vs-chapter p{margin:4px 0 0;color:var(--muted)}
 .vs-hint{color:var(--muted);font-size:12px}
+.vs-stream{margin:0;white-space:pre-wrap;word-break:break-all;font:11px/1.7 ui-monospace,Consolas,monospace;color:var(--muted);max-height:100%;overflow-y:auto}
 .vs-err{color:var(--err)}
 .vs-retry{margin-top:8px;padding:5px 14px;border:1px solid var(--border);border-radius:8px;background:transparent;color:var(--fg);cursor:pointer;font:inherit}
 .vs-retry:hover{background:var(--hover)}
@@ -324,6 +325,35 @@ export class SummaryPanel {
     if (!sv) return;
     sv.innerHTML = `<div class="vs-skel"><span class="vs-sk" style="width:55%"></span><span class="vs-sk" style="width:88%"></span><span class="vs-sk" style="width:76%"></span><span class="vs-sk" style="width:82%"></span><span class="vs-sk" style="width:40%"></span></div><p class="vs-hint">${t('loadingSummary')}</p>`;
     this.setActiveTab('summary');
+  }
+
+  // SW PROGRESS 推送：阶段文案更新骨架屏 hint；stream 增量切换为实时滚动输出
+  // （流式产出是原始 JSON 文本——逐字显示="正在生成"的强感知，完成后被结构化渲染替换）
+  onProgress(info: ProgressInfo) {
+    if (this.destroyed || this.state !== 'loading') return;
+    const sv = this.summaryView();
+    if (!sv) return;
+    if (info.stage === 'stream' && typeof info.delta === 'string' && info.delta) {
+      let pre = sv.querySelector<HTMLElement>('.vs-stream');
+      if (!pre) {
+        sv.innerHTML = '<pre class="vs-stream"></pre>';
+        pre = sv.querySelector<HTMLElement>('.vs-stream');
+      }
+      if (pre) { pre.textContent += info.delta; pre.scrollTop = pre.scrollHeight; }
+      return;
+    }
+    const hint = sv.querySelector<HTMLElement>('.vs-hint');
+    if (!hint) return;
+    if (info.stage === 'notes' && info.i != null && info.n != null) {
+      hint.textContent = t('progNotes', [String(info.i), String(info.n)]);
+      return;
+    }
+    if (info.stage === 'asr') {
+      hint.textContent = t(info.i === 2 ? 'progAsrTrans' : 'progAsrDown');
+      return;
+    }
+    const key = info.stage === 'transcript' ? 'progTranscript' : info.stage === 'reduce' ? 'progReduce' : '';
+    if (key) hint.textContent = t(key);
   }
 
   async summarize(regenerate = false) {

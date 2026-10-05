@@ -11,9 +11,14 @@ export default defineBackground(() => {
     (async () => {
       try {
         switch (msg?.type) {
-          case 'SUMMARIZE':
-            sendResponse(await handleSummarize(msg as SummarizeRequest));
+          case 'SUMMARIZE': {
+            // 进度/流式增量经 PROGRESS 消息推回发起标签页（面板渲染骨架屏文案与实时输出）
+            const tabId = _sender.tab?.id;
+            const progress = tabId === undefined ? undefined : (info: any) =>
+              browser.tabs.sendMessage(tabId, { type: 'PROGRESS', ...info }).catch(() => {});
+            sendResponse(await handleSummarize(msg as SummarizeRequest, undefined, progress));
             break;
+          }
           case 'ASK_VIDEO':
             sendResponse(await handleAsk(msg as AskRequest));
             break;

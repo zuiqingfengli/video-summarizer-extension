@@ -145,8 +145,10 @@ export default defineContentScript({
     };
 
     // Alt+S 快捷键（SW commands.onCommand 转发）；非视频页 panel 为 null 无操作
+    // PROGRESS：总结进度/流式增量，转发面板更新骨架屏与实时输出
     browser.runtime.onMessage.addListener((msg: any) => {
       if (msg?.type === 'TOGGLE_PANEL') panel?.toggle();
+      else if (msg?.type === 'PROGRESS') panel?.onProgress(msg);
     });
 
     // SPA 导航：YouTube 有 yt-navigate-finish；B站无可靠事件，用轮询兜底

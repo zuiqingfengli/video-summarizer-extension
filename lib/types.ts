@@ -26,12 +26,23 @@ export interface LLMProvider {
   id: string;
   isAvailable(): Promise<boolean>;
   complete(p: Prompt): Promise<string>;
+  // 可选流式：边收边回调 onDelta，返回完整文本。缺省时上层退回 complete
+  stream?(p: Prompt, onDelta: (text: string) => void): Promise<string>;
 }
+// SW→content 进度/流式推送：面板据此更新骨架屏文案与实时输出
+export type ProgressStage = 'transcript' | 'asr' | 'notes' | 'reduce' | 'stream';
+export interface ProgressInfo { stage: ProgressStage; i?: number; n?: number; delta?: string }
+export type ProgressReporter = (info: ProgressInfo) => void;
 export type ProviderMode = 'auto' | 'byok' | 'nano';
 export interface Settings {
   providerMode: ProviderMode; endpoint: string; apiKey: string; model: string;
   summaryLanguage: 'zh' | 'en'; panelDefaultOpen: boolean;
   autoSummarize: boolean; // 打开视频页后台预生成总结（不开面板，点开即缓存命中）
+  customPrompt: string;     // 附加到最终总结 prompt 的自定义要求（空=不用）
+  asrEnabled: boolean;      // 无字幕视频用语音识别兜底（B站音频 → Whisper 兼容端点）
+  asrEndpoint: string;      // OpenAI 兼容 /audio/transcriptions 端点（默认 Groq）
+  asrApiKey: string;
+  asrModel: string;
 }
 export interface KVStore {
   get(key: string | string[] | null): Promise<Record<string, any>>;
