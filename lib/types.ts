@@ -2,6 +2,8 @@ export interface TranscriptSegment { start: number; duration: number; text: stri
 export type VideoSource = 'youtube' | 'bilibili';
 export interface VideoRef {
   source: VideoSource; videoId: string; cid?: number; p?: number; title?: string;
+  // document.title 原文——B站多 P 视频校验分 P 归属用（title 可能是整稿标题而非分P名）
+  pageTitle?: string;
   // YouTube：字幕在页面上下文内抓取后随请求上行（timedtext 在 SW 无会话会被放空 body）
   segments?: TranscriptSegment[]; trackKind?: 'uploaded' | 'auto'; language?: string;
   capFetchError?: string; // 页面内 timedtext 抓取失败的诊断信息（状态码/响应片段）

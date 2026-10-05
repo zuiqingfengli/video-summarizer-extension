@@ -101,6 +101,40 @@ describe('fetchBilibiliAudio', () => {
     await fetchBilibiliAudio('BV1', 1, fetcher as any);
   });
 
+  it('pageFetch（页面上下文）优先，失败再退 SW 直连', async () => {
+    const calls: string[] = [];
+    const fetcher = vi.fn(async (url: any) => {
+      const u = String(url); calls.push(`sw:${u}`);
+      if (u.includes('/playurl')) {
+        return playurlJson([{ bandwidth: 1, baseUrl: 'https://upos.bilivideo.com/a.m4a' }]) as any;
+      }
+      return { ok: true, blob: async () => new Blob(['sw-bytes']) } as any;
+    });
+    // 页面上下文 403（模拟 bilivideo 防盗链对页面也拒）→ SW 直连兜底
+    const pageFetch = vi.fn(async (u: string) => { calls.push(`page:${u}`); throw new Error('HTTP 403'); });
+    const { blob } = await fetchBilibiliAudio('BV1', 1, fetcher as any, pageFetch);
+    expect(blob.size).toBe(8);
+    expect(calls).toContain('page:https://upos.bilivideo.com/a.m4a');
+    expect(calls).toContain('sw:https://upos.bilivideo.com/a.m4a');
+    // 顺序：pageFetch 先于 SW 直连
+    expect(calls.indexOf('page:https://upos.bilivideo.com/a.m4a'))
+      .toBeLessThan(calls.indexOf('sw:https://upos.bilivideo.com/a.m4a'));
+  });
+
+  it('pageFetch 成功则不再走 SW 直连', async () => {
+    const fetcher = vi.fn(async (url: any) => {
+      const u = String(url);
+      if (u.includes('/playurl')) {
+        return playurlJson([{ bandwidth: 1, baseUrl: 'https://upos.bilivideo.com/a.m4a' }]) as any;
+      }
+      throw new Error('SW 直连不应被调用');
+    });
+    const pageFetch = vi.fn(async () => new Blob(['page-bytes']));
+    const { blob } = await fetchBilibiliAudio('BV1', 1, fetcher as any, pageFetch);
+    expect(await blob.text()).toBe('page-bytes');
+    expect(pageFetch).toHaveBeenCalledTimes(1);
+  });
+
   it('响应 cid 与请求不符 → 归属异常，拒绝下载该流', async () => {
     const fetcher = vi.fn(async (url: any) => {
       const u = String(url);

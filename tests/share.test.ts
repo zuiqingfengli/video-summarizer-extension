@@ -85,6 +85,7 @@ describe('handleShare', () => {
     getSettings: async () => ({ ...DEFAULT_SETTINGS, endpoint: '', apiKey: '', model: '' }),
     resolveProvider: async () => okProvider,
     storage,
+    canonicalize: async (r: any) => r,
   });
 
   it('未生成总结 → 提示先生成', async () => {

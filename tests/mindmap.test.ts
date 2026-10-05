@@ -23,6 +23,7 @@ const deps = (over: any = {}) => ({
   getSettings: async () => ({ providerMode: 'auto' as const, endpoint: '', apiKey: '', model: '', summaryLanguage: 'zh' as const, panelDefaultOpen: false }),
   resolveProvider: async () => mmProvider(),
   storage: fakeStorage() as any,
+  canonicalize: async (r: any) => r,
   ...over,
 });
 

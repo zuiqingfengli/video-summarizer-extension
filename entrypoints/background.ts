@@ -8,34 +8,56 @@ export default defineBackground(() => {
     // 交给 offscreen 文档处理：不同步返回 true、也不响应——避免抢占响应通道。
     // polyfill 类型要求监听器一致返回 true，这里实际想返回 undefined，故用 never 收窄。
     if (msg?.target === 'nano-offscreen') return undefined as never;
+    // ASR 音频走页面上下文下载（Referer=视频页 URL，bilivideo 防盗链放行）；
+    // Range 分片拼装——单条消息回不了整段音频
+    const tabId = _sender.tab?.id;
+    const fetchAudio = tabId === undefined ? undefined : async (url: string) => {
+      const SLICE = 8 * 1024 * 1024;
+      const parts: BlobPart[] = [];
+      let start = 0, total = Infinity;
+      while (start < total) {
+        const res: any = await browser.tabs.sendMessage(tabId, {
+          type: 'FETCH_AUDIO', url, start, end: start + SLICE - 1,
+        });
+        if (!res?.ok) throw new Error(res?.error ?? '页面下载失败');
+        const bytes = Uint8Array.from(atob(String(res.b64 ?? '')), c => c.charCodeAt(0));
+        if (!bytes.byteLength) break;
+        parts.push(bytes);
+        if (!res.ranged) break; // 服务器忽略 Range 给了整段
+        total = Number(res.total) || Infinity;
+        start += bytes.byteLength;
+      }
+      if (!parts.length) throw new Error('页面下载为空');
+      return new Blob(parts);
+    };
+    const deps = { fetchAudio };
     (async () => {
       try {
         switch (msg?.type) {
           case 'SUMMARIZE': {
             // 进度/流式增量经 PROGRESS 消息推回发起标签页（面板渲染骨架屏文案与实时输出）
-            const tabId = _sender.tab?.id;
             const progress = tabId === undefined ? undefined : (info: any) =>
               browser.tabs.sendMessage(tabId, { type: 'PROGRESS', ...info }).catch(() => {});
-            sendResponse(await handleSummarize(msg as SummarizeRequest, undefined, progress));
+            sendResponse(await handleSummarize(msg as SummarizeRequest, deps, progress));
             break;
           }
           case 'ASK_VIDEO':
-            sendResponse(await handleAsk(msg as AskRequest));
+            sendResponse(await handleAsk(msg as AskRequest, deps));
             break;
           case 'GET_QA_HISTORY':
-            sendResponse(await handleGetQaHistory(msg as AskRequest));
+            sendResponse(await handleGetQaHistory(msg as AskRequest, deps));
             break;
           case 'GET_TRANSCRIPT':
-            sendResponse(await handleGetTranscript(msg as SummarizeRequest));
+            sendResponse(await handleGetTranscript(msg as SummarizeRequest, deps));
             break;
           case 'MINDMAP':
-            sendResponse(await handleMindmap(msg as MindmapRequest));
+            sendResponse(await handleMindmap(msg as MindmapRequest, deps));
             break;
           case 'EXPORT':
-            sendResponse(await handleExport(msg as ExportRequest));
+            sendResponse(await handleExport(msg as ExportRequest, deps));
             break;
           case 'SHARE':
-            sendResponse(await handleShare(msg as ShareRequest));
+            sendResponse(await handleShare(msg as ShareRequest, deps));
             break;
           case 'GET_SETTINGS':
             sendResponse({ ok: true, settings: await getSettings() });

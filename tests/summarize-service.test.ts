@@ -18,6 +18,7 @@ const deps = (over: any = {}) => ({
   getSettings: async () => ({ providerMode: 'auto' as const, endpoint: '', apiKey: '', model: '', summaryLanguage: 'zh' as const, panelDefaultOpen: false }),
   resolveProvider: async () => okProvider,
   storage: fakeStorage() as any,
+  canonicalize: async (r: any) => r, // 默认恒等——单测隔离 view API 网络调用
   ...over,
 });
 
@@ -105,7 +106,7 @@ describe('handleSummarize', () => {
     expect(d.fetchTranscript).toHaveBeenCalledTimes(1);
     const entry = (await storage.get('sum:bilibili:BV1-c100:nano:nano:zh'))['sum:bilibili:BV1-c100:nano:nano:zh'];
     expect(entry.tldr).toBe('T');
-    expect(entry._sv).toBe(3); // 重写为新版本
+    expect(entry._sv).toBe(4); // 重写为新版本
   });
   it('youtube：有 _vid 的条目仍正常命中（不波及无辜缓存）', async () => {
     const storage = fakeStorage();
@@ -114,6 +115,22 @@ describe('handleSummarize', () => {
     const r = await handleSummarize({ source: 'youtube', videoId: 'v1' }, d);
     expect(r).toMatchObject({ ok: true, fromCache: true });
     expect(d.fetchTranscript).not.toHaveBeenCalled();
+  });
+  it('bilibili：脏 cid 经 canonicalize 重写为权威值 → 不命中别的分P缓存', async () => {
+    const storage = fakeStorage();
+    // offer 分P 的缓存已存在——脏 cid 若进缓存键会把它当命中串过来
+    await storage.set({ 'sum:bilibili:BV1-c999:nano:nano:zh': { tldr: 'OFFER内容', keyPoints: [], chapters: [], _vid: 'BV1-c999', _sv: 4, _cachedAt: Date.now() } });
+    const canonicalize = vi.fn(async (r: any) =>
+      r.source === 'bilibili' ? { ...r, cid: 42, p: 1 } : r);
+    const d = deps({ storage, canonicalize });
+    const r = await handleSummarize({ source: 'bilibili', videoId: 'BV1', cid: 999, p: 1 }, d);
+    expect(r).toMatchObject({ ok: true });
+    // 不命中 BV1-c999 的污染条目——重新生成
+    expect(d.fetchTranscript).toHaveBeenCalledTimes(1);
+    expect(canonicalize).toHaveBeenCalled();
+    // 缓存键用规范化后的 c42
+    const all = await storage.get(null);
+    expect(Object.keys(all).some(k => k.includes('BV1-c42'))).toBe(true);
   });
 });
 

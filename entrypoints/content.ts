@@ -129,7 +129,13 @@ export default defineContentScript({
         if (domP >= 1 && domP <= pages.length) p = domP;
       }
       const cid = pages[p - 1]?.cid ?? init?.videoData?.cid;
-      return { source: 'bilibili', videoId, cid, p, title: init?.videoData?.title ?? document.title };
+      return {
+        source: 'bilibili', videoId, cid, p,
+        title: init?.videoData?.title ?? document.title,
+        // document.title 是多P页的"分P级"标题（videoData.title 常为整稿标题）——
+        // SW 侧用它校验 pages[p-1] 归属，p/高亮错位时纠正
+        pageTitle: document.title,
+      };
     };
 
     const check = () => {
@@ -146,9 +152,44 @@ export default defineContentScript({
 
     // Alt+S 快捷键（SW commands.onCommand 转发）；非视频页 panel 为 null 无操作
     // PROGRESS：总结进度/流式增量，转发面板更新骨架屏与实时输出
-    browser.runtime.onMessage.addListener((msg: any) => {
+    // FETCH_AUDIO：ASR 音频下载走页面上下文——Referer 就是本视频页 URL，
+    // 与 B站播放器请求完全一致（SW 直连 bilivideo 会被防盗链 403）。
+    // Range 分片回传：消息体有尺寸上限，8MB/片拼装
+    browser.runtime.onMessage.addListener((msg: any, _sender, sendResponse) => {
       if (msg?.type === 'TOGGLE_PANEL') panel?.toggle();
       else if (msg?.type === 'PROGRESS') panel?.onProgress(msg);
+      else if (msg?.type === 'FETCH_AUDIO') {
+        (async () => {
+          try {
+            const { url, start, end } = msg;
+            const res = await fetch(String(url), {
+              headers: { Range: `bytes=${Number(start) || 0}-${Number(end) || 0}` },
+            });
+            if (!res.ok && res.status !== 206) {
+              sendResponse({ ok: false, error: `HTTP ${res.status}` });
+              return;
+            }
+            const blob = await res.blob();
+            const dataUrl = await new Promise<string>((resolve, reject) => {
+              const fr = new FileReader();
+              fr.onload = () => resolve(String(fr.result));
+              fr.onerror = () => reject(new Error('read failed'));
+              fr.readAsDataURL(blob);
+            });
+            // Content-Range: bytes a-b/total → 解析总长；服务器忽略 Range 时整段返回
+            const m = /\/(\d+)\s*$/.exec(res.headers.get('Content-Range') ?? '');
+            sendResponse({
+              ok: true, b64: dataUrl.split(',')[1] ?? '',
+              total: m ? Number(m[1]) : blob.size,
+              ranged: res.status === 206,
+            });
+          } catch (e: any) {
+            sendResponse({ ok: false, error: String(e?.message ?? e).slice(0, 120) });
+          }
+        })();
+        return true; // 异步响应
+      }
+      return undefined as never;
     });
 
     // SPA 导航：YouTube 有 yt-navigate-finish；B站无可靠事件，用轮询兜底

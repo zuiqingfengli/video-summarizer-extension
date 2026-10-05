@@ -5,7 +5,7 @@ import { getSettings } from './settings';
 import { cacheKey, getCached, setCached } from './cache';
 import { resolveProvider, providerKeyHint } from './llm/router';
 import { fetchYouTubeTranscript, type CaptionTrack } from './extractors/youtube';
-import { fetchBilibiliTranscript, resolveBilibiliCid } from './extractors/bilibili';
+import { fetchBilibiliTranscript, resolveBilibiliCid, resolveBilibiliPage } from './extractors/bilibili';
 import { transcribeBilibiliAudio } from './asr/bilibili';
 import { summarizeTranscript } from './summarize';
 import { formatSegments } from './summarize/transcript';
@@ -26,15 +26,34 @@ export type SummarizeResponse =
   | { ok: false; code: string; message: string };
 
 export interface Deps {
-  fetchTranscript: (req: SummarizeRequest, settings: Settings, progress?: ProgressReporter) => Promise<TranscriptResult>;
+  fetchTranscript: (req: SummarizeRequest, settings: Settings, progress?: ProgressReporter, fetchAudio?: (url: string) => Promise<Blob>) => Promise<TranscriptResult>;
   getSettings: () => Promise<Settings>;
   resolveProvider: typeof resolveProvider;
   storage: Pick<typeof browser.storage.local, 'get' | 'set' | 'remove'>;
+  // 页面上下文音频下载：content script 内 fetch，Referer 与 B站播放器完全一致——
+  // SW 直连 bilivideo CDN 会被防盗链 403，页面上下文则天然放行
+  fetchAudio?: (url: string) => Promise<Blob>;
+  // B站 cid/p 规范化（view API 权威解析 + 分P标题校验）——测试可注入恒等实现隔离网络
+  canonicalize: <T extends VideoRef>(req: T) => Promise<T>;
+}
+
+// B站身份规范化：req.cid/p 来自页面侧可能脏（SPA 残留/合集分P高亮错位）——
+// 先按 view API 权威值（含分P标题校验）重写，再派生缓存键/QA键/音频流 cid，
+// 否则"别的分P的总结"会经脏 cid 键碰撞串到当前页、音频也会拉到错的分P
+export async function canonicalizeBilibiliRef<T extends VideoRef>(req: T): Promise<T> {
+  if (req.source !== 'bilibili') return req;
+  try {
+    const pg = await resolveBilibiliPage(req.videoId, req.p ?? 1, fetch, req.pageTitle ?? req.title);
+    const same = pg.cid === req.cid && pg.p === (req.p ?? 1);
+    return same ? req : { ...req, cid: pg.cid, p: pg.p };
+  } catch {
+    return req; // view API 挂掉不阻塞主流程——退化为页面侧值
+  }
 }
 
 const ERROR_CODES = new Set(['NO_CAPTIONS', 'NEED_LOGIN', 'NO_PROVIDER', 'FETCH_FAILED', 'LLM_FAILED']);
 
-export const defaultFetchTranscript: Deps['fetchTranscript'] = async (req, settings, progress) => {
+export const defaultFetchTranscript: Deps['fetchTranscript'] = async (req, settings, progress, fetchAudio) => {
   if (req.source === 'youtube') {
     // 页面上下文已抓好的字幕段优先（timedtext 在 SW 无会话上下文会放空 body）；
     // 缺失时退回 SW 直接按 tracks 回源（测试/其他调用方路径）
@@ -69,7 +88,7 @@ export const defaultFetchTranscript: Deps['fetchTranscript'] = async (req, setti
     if (!noCaps || !settings.asrEnabled || !settings.asrApiKey || !settings.asrEndpoint) throw e;
     // 注意：cid 可能属于别的视频（字幕路径会内部纠正但抛错时拿不到修正值）——
     // ASR 侧必须自行按 view API 权威解析，不能用这里的入参 cid
-    const t = await transcribeBilibiliAudio(req.videoId, req.p ?? 1, settings, fetch, progress);
+    const t = await transcribeBilibiliAudio(req.videoId, req.p ?? 1, settings, fetch, progress, req.pageTitle ?? req.title, fetchAudio);
     return { ...t, resolvedCid: t.resolvedCid ?? cid };
   }
 };
@@ -81,6 +100,8 @@ function buildDeps(deps?: Partial<Deps>): Deps {
     getSettings: deps?.getSettings ?? getSettings,
     resolveProvider: deps?.resolveProvider ?? resolveProvider,
     storage: deps?.storage ?? browser.storage.local,
+    fetchAudio: deps?.fetchAudio,
+    canonicalize: deps?.canonicalize ?? canonicalizeBilibiliRef,
   };
 }
 function errorResult(e: any): { ok: false; code: string; message: string } {
@@ -89,14 +110,15 @@ function errorResult(e: any): { ok: false; code: string; message: string } {
   return { ok: false, code, message: String(e?.message ?? e) };
 }
 
-// 缓存模式版本：B站修复前可能写入串P/脏cid内容；v3 冲掉 ASR 脏cid转写的污染条目
-const CACHE_SV = 3;
+// 缓存模式版本：B站修复前可能写入串P/脏cid内容；v4 冲掉脏 cid 键碰撞写入的污染条目
+const CACHE_SV = 4;
 const cacheTrusted = (hit: CacheMeta | null, source: string) =>
   !!hit?._vid && (source !== 'bilibili' || hit._sv === CACHE_SV);
 
 export async function handleSummarize(req: SummarizeRequest, deps?: Partial<Deps>, progress?: ProgressReporter): Promise<SummarizeResponse> {
   const d = buildDeps(deps);
   try {
+    req = await d.canonicalize(req);
     const settings = await d.getSettings();
     // 缓存键身份从 settings 推导，不探测 provider——缓存命中不应依赖 provider 存活
     const hint = providerKeyHint(settings);
@@ -114,7 +136,7 @@ export async function handleSummarize(req: SummarizeRequest, deps?: Partial<Deps
     }
     const provider = await d.resolveProvider(settings);
     progress?.({ stage: 'transcript' });
-    const transcript = await d.fetchTranscript(req, settings, progress);
+    const transcript = await d.fetchTranscript(req, settings, progress, d.fetchAudio);
     const summary = await summarizeTranscript(provider, transcript, settings.summaryLanguage, {}, {
       customPrompt: settings.customPrompt,
       onProgress: progress,
@@ -135,7 +157,7 @@ export async function handleSummarize(req: SummarizeRequest, deps?: Partial<Deps
     // transcript.title 是服务端返回的标题（B站为 player/v2 数据）——若真拿错视频会暴露；
     // 为空时退回请求携带的页面标题
     // 附带字幕归属视频标题——若与页面标题不符说明拿错视频/分P，一眼可诊断
-    const debug = `req cid=${req.cid ?? 'viewAPI'} p=${req.p ?? 1} | vid=${req.videoId} | ${transcript.trackKind}/${transcript.language ?? '-'} ${transcript.segments.length}段 | 「${transcript.title?.slice(0, 18) || '-'}」`;
+    const debug = `req cid=${req.cid ?? 'viewAPI'} p=${req.p ?? 1} | vid=${req.videoId} | ${transcript.trackKind}/${transcript.language ?? '-'} ${transcript.segments.length}段 | c${transcript.resolvedCid ?? '-'}「${transcript.title?.slice(0, 18) || '-'}」`;
     return { ok: true, summary, title, debug };
   } catch (e: any) {
     return errorResult(e);
@@ -160,12 +182,13 @@ export async function handleAsk(req: AskRequest, deps?: Partial<Deps>): Promise<
   }
   const d = buildDeps(deps);
   try {
+    req = await d.canonicalize(req);
     const settings = await d.getSettings();
     // store miss 时用请求携带的 payload（source/videoId/cid/tracks）回源——SW 重启后自动恢复
     const key = transcriptKey(req.source, req.videoId, req.cid, req.p);
     let transcript = getTranscript(key);
     if (!transcript) {
-      transcript = await d.fetchTranscript(req, settings);
+      transcript = await d.fetchTranscript(req, settings, undefined, d.fetchAudio);
       // 空结果不写入 store——否则重试路径不再回源
       if (transcript.segments.length) putTranscript(key, transcript);
     }
@@ -208,6 +231,7 @@ export type QaHistoryResponse =
 export async function handleGetQaHistory(req: VideoRef, deps?: Partial<Deps>): Promise<QaHistoryResponse> {
   const d = buildDeps(deps);
   try {
+    req = await d.canonicalize(req);
     const keys = [`qa:${transcriptKey(req.source, req.videoId, req.cid, req.p)}`];
     if (req.source === 'bilibili') {
       const alt = `qa:${transcriptKey(req.source, req.videoId, undefined, req.p)}`;
@@ -240,6 +264,7 @@ export type TranscriptViewResponse =
 export async function handleGetTranscript(req: VideoRef, deps?: Partial<Deps>): Promise<TranscriptViewResponse> {
   const d = buildDeps(deps);
   try {
+    req = await d.canonicalize(req);
     const settings = await d.getSettings();
     const tkey = transcriptKey(req.source, req.videoId, req.cid, req.p);
     let t = getTranscript(tkey);
@@ -252,7 +277,7 @@ export async function handleGetTranscript(req: VideoRef, deps?: Partial<Deps>): 
         };
         putTranscript(tkey, t);
       } else {
-        t = await d.fetchTranscript(req, settings);
+        t = await d.fetchTranscript(req as SummarizeRequest, settings, undefined, d.fetchAudio);
         if (t.segments.length) putTranscript(tkey, t);
       }
     }
@@ -273,6 +298,7 @@ export type MindmapResponse =
 export async function handleMindmap(req: MindmapRequest, deps?: Partial<Deps>): Promise<MindmapResponse> {
   const d = buildDeps(deps);
   try {
+    req = await d.canonicalize(req);
     const settings = await d.getSettings();
     const lang = settings.summaryLanguage;
     // 导图缓存：前缀 'mm' 与总结缓存（'sum'）隔离，身份推导方式相同
@@ -294,7 +320,7 @@ export async function handleMindmap(req: MindmapRequest, deps?: Partial<Deps>): 
     const tkey = transcriptKey(req.source, req.videoId, req.cid, req.p);
     let transcript = getTranscript(tkey);
     if (!transcript) {
-      transcript = await d.fetchTranscript(req, settings);
+      transcript = await d.fetchTranscript(req, settings, undefined, d.fetchAudio);
       if (transcript.segments.length) putTranscript(tkey, transcript);
     }
     if (!transcript.segments.length) throw new VideoSummaryError('NO_CAPTIONS', '字幕内容为空');
@@ -327,6 +353,7 @@ export async function handleExport(req: ExportRequest, deps?: Partial<Deps>): Pr
   }
   const d = buildDeps(deps);
   try {
+    req = await d.canonicalize(req);
     const settings = await d.getSettings();
     // B站分 P 文件名并入 cid，与缓存键 vid 推导一致
     const vid = videoStoreId(req.source, req.videoId, req.cid, req.p);
@@ -335,7 +362,7 @@ export async function handleExport(req: ExportRequest, deps?: Partial<Deps>): Pr
       const tkey = transcriptKey(req.source, req.videoId, req.cid, req.p);
       let transcript = getTranscript(tkey);
       if (!transcript) {
-        transcript = await d.fetchTranscript(req, settings);
+        transcript = await d.fetchTranscript(req, settings, undefined, d.fetchAudio);
         if (transcript.segments.length) putTranscript(tkey, transcript);
       }
       if (!transcript.segments.length) throw new VideoSummaryError('NO_CAPTIONS', '字幕内容为空');
@@ -368,6 +395,7 @@ export type ShareResponse =
 export async function handleShare(req: ShareRequest, deps?: Partial<Deps>): Promise<ShareResponse> {
   const d = buildDeps(deps);
   try {
+    req = await d.canonicalize(req);
     const settings = await d.getSettings();
     const hint = providerKeyHint(settings);
     const vid = videoStoreId(req.source, req.videoId, req.cid, req.p);

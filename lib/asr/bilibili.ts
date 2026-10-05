@@ -1,6 +1,6 @@
 import type { ProgressReporter, Settings, TranscriptResult, TranscriptSegment } from '../types';
 import { VideoSummaryError } from '../types';
-import { resolveBilibiliCid } from '../extractors/bilibili';
+import { resolveBilibiliPage } from '../extractors/bilibili';
 import { fetchWbiPlayurlData } from '../extractors/bilibili-wbi';
 
 // Groq Whisper 单请求上限 25MB；低码率音频 ~0.5-1MB/分钟，留 1MB 余量
@@ -51,9 +51,12 @@ function pickAudio(data: any): PlayurlData {
   };
 }
 
-// playurl 取 DASH 音频流地址并下载；返回音频与视频时长（切片 offset 估算用）
+// playurl 取 DASH 音频流地址并下载；返回音频与视频时长（切片 offset 估算用）。
+// pageFetch：页面上下文（content script）下载——Referer 与播放器一致，SW 直连被
+// bilivideo 防盗链 403 时走此路；每个镜像先 pageFetch 再 SW 直连双试
 export async function fetchBilibiliAudio(
   bvid: string, cid: number, fetcher: typeof fetch = fetch,
+  pageFetch?: (url: string) => Promise<Blob>,
 ): Promise<{ blob: Blob; durationSec: number }> {
   let last: PlayurlData = { audioUrls: [], durationSec: 0, keys: '' };
   for (const q of PLAYURL_VARIANTS) {
@@ -88,9 +91,18 @@ export async function fetchBilibiliAudio(
     throw new VideoSummaryError('FETCH_FAILED', `视频无可用音频流(data:${last.keys || '空'})`);
   }
   // bilivideo CDN 校验 Referer（必须是 bilibili.com 域）；不同镜像防盗链宽严不一——
-  // baseUrl/backupUrl 逐个试，首个 2xx 即停；全败时报最后一个状态码
+  // baseUrl/backupUrl 逐个试，每个镜像先页面上下文（与播放器同 Referer）再 SW 直连
   let lastErr = '无响应';
   for (const u of last.audioUrls) {
+    if (pageFetch) {
+      try {
+        const blob = await pageFetch(u);
+        if (blob.size) return { blob, durationSec: last.durationSec };
+        lastErr = '页面下载为空';
+      } catch (e) {
+        lastErr = `页面:${e instanceof Error ? e.message.slice(0, 60) : e}`;
+      }
+    }
     try {
       const audioRes = await fetcher(u, {
         credentials: 'include',
@@ -209,16 +221,19 @@ export async function transcribeWhisper(
 }
 
 // 顶层入口：view API 权威解析 cid（不信任入参——字幕路径的 cid 可能属于别的视频）→
-// B站音频 →（超限按 fMP4 边界分片）→ Whisper 逐片转写合并 → TranscriptResult
+// 多 P 时按页面标题校验分 P 归属 → B站音频 →（超限按 fMP4 边界分片）→ Whisper 逐片转写合并
 export async function transcribeBilibiliAudio(
   bvid: string, p: number,
   settings: Pick<Settings, 'asrEndpoint' | 'asrApiKey' | 'asrModel'>,
   fetcher: typeof fetch = fetch, progress?: ProgressReporter,
+  expectedTitle?: string, pageFetch?: (url: string) => Promise<Blob>,
 ): Promise<TranscriptResult> {
-  // 必须自己解析：调用方手里的 cid 可能已在 subtitles 归属校验中被判为脏值
-  const cid = await resolveBilibiliCid(bvid, p, fetcher);
+  // 必须自己解析：调用方手里的 cid 可能已在 subtitles 归属校验中被判为脏值；
+  // 标题校验分P——p 取错时 pages[p-1] 是别的分P，会拉到错视频的音频
+  const page = await resolveBilibiliPage(bvid, p, fetcher, expectedTitle);
+  const cid = page.cid;
   progress?.({ stage: 'asr', i: 1, n: 2 });
-  const { blob, durationSec } = await fetchBilibiliAudio(bvid, cid, fetcher);
+  const { blob, durationSec } = await fetchBilibiliAudio(bvid, cid, fetcher, pageFetch);
   const chunks = splitFmp4(await blob.arrayBuffer(), ASR_MAX_BYTES, durationSec);
   const segments: TranscriptSegment[] = [];
   let language: string | undefined;

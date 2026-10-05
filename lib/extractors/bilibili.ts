@@ -20,11 +20,21 @@ export function normalizeSubUrl(u: string): string {
   return u.startsWith('//') ? `https:${u}` : u;
 }
 
+export interface BilibiliPage {
+  cid: number; p: number; pageCount: number;
+  partTitle?: string;   // pages[].part：分P自己的标题
+  videoTitle?: string;  // data.title：整稿标题
+}
+
+const normTitle = (s?: string) =>
+  String(s ?? '').replace(/_哔哩哔哩.*$/i, '').replace(/[^\p{L}\p{N}]+/gu, '').toLowerCase();
+
 // 页面侧拿不到 cid 时（__INITIAL_STATE__ 提取失败/脏数据）按 bvid 从 view API 解析。
-// p 为分 P 序号（1 起），缺省取第一 P。
-export async function resolveBilibiliCid(
-  bvid: string, p = 1, fetcher: typeof fetch = fetch,
-): Promise<number> {
+// p 为分 P 序号（1 起），缺省取第一 P。expectedTitle（页面标题）用于多 P 校验：
+// p 取错时 pages[p-1].part 与标题对不上——按"标题↔分P名互含"重新定位正确分 P
+export async function resolveBilibiliPage(
+  bvid: string, p = 1, fetcher: typeof fetch = fetch, expectedTitle?: string,
+): Promise<BilibiliPage> {
   const res = await fetcher(
     `https://api.bilibili.com/x/web-interface/view?bvid=${bvid}`,
     { credentials: 'include' },
@@ -38,9 +48,34 @@ export async function resolveBilibiliCid(
   }
   if (j?.code !== 0) throw new VideoSummaryError('FETCH_FAILED', `view code=${j?.code}`);
   const pages: any[] = Array.isArray(j?.data?.pages) ? j.data.pages : [];
-  const cid = pages[p - 1]?.cid ?? pages[0]?.cid;
-  if (!cid) throw new VideoSummaryError('FETCH_FAILED', '无法解析分 P cid');
-  return Number(cid);
+  if (!pages.length) throw new VideoSummaryError('FETCH_FAILED', '无法解析分 P cid');
+  // p 越界（脏数据）回落第一 P，而不是钳到最后一 P——错分P比保守默认更糟
+  let pick = p >= 1 && p <= pages.length ? Math.floor(p) - 1 : 0;
+  const t = normTitle(expectedTitle);
+  if (pages.length > 1 && t) {
+    const part = normTitle(pages[pick]?.part);
+    if (!part || !(t.includes(part) || part.includes(t))) {
+      const mi = pages.findIndex(pg => {
+        const pt = normTitle(pg?.part);
+        return !!pt && (t.includes(pt) || pt.includes(t));
+      });
+      if (mi >= 0) pick = mi;
+      else console.warn(`[vs-bili] 分P标题校验失败：P${pick + 1}「${pages[pick]?.part ?? ''}」与页面标题不符且无匹配，沿用`);
+    }
+  }
+  const pg = pages[pick];
+  if (!pg?.cid) throw new VideoSummaryError('FETCH_FAILED', '无法解析分 P cid');
+  return {
+    cid: Number(pg.cid), p: pick + 1, pageCount: pages.length,
+    partTitle: typeof pg?.part === 'string' ? pg.part : undefined,
+    videoTitle: typeof j?.data?.title === 'string' ? j.data.title : undefined,
+  };
+}
+
+export async function resolveBilibiliCid(
+  bvid: string, p = 1, fetcher: typeof fetch = fetch,
+): Promise<number> {
+  return (await resolveBilibiliPage(bvid, p, fetcher)).cid;
 }
 
 async function fetchPlayerV2Data(bvid: string, cid: number, fetcher: typeof fetch): Promise<any> {
