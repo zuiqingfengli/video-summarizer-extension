@@ -73,7 +73,7 @@ function findDesc(u8: Uint8Array, from: number, to: number, want: number): Uint8
   return null;
 }
 
-interface AudioInfo { codec: string; trackId: number; objType: number; freqIdx: number; chanCfg: number }
+interface AudioInfo { codec: string; trackId: number; stbl: Box; objType: number; freqIdx: number; chanCfg: number }
 
 function audioTrack(u8: Uint8Array, dv: DataView, moov: Box): AudioInfo {
   for (const trak of children(u8, dv, moov, 'trak')) {
@@ -108,25 +108,13 @@ function audioTrack(u8: Uint8Array, dv: DataView, moov: Box): AudioInfo {
       break;
     }
     if (freqIdx < 0 || freqIdx > 12) freqIdx = 4; // 兜底 44.1kHz
-    return { codec, trackId, objType, freqIdx, chanCfg };
+    return { codec, trackId, stbl, objType, freqIdx, chanCfg };
   }
-  throw new Fmp4Error('fMP4 中找不到音轨');
+  throw new Fmp4Error('MP4 中找不到音轨');
 }
 
-/** fMP4 字节 → ADTS AAC 流（可直接喂 decodeAudioData） */
-export function fmp4ToAdts(u8: Uint8Array): Uint8Array {
-  const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
-  let moov: Box | null = null;
-  const moofs: Box[] = [];
-  const mdats: Box[] = [];
-  for (const b of boxes(u8, dv, 0, u8.byteLength)) {
-    if (b.type === 'moov') moov = b;
-    else if (b.type === 'moof') moofs.push(b);
-    else if (b.type === 'mdat') mdats.push(b);
-  }
-  if (!moov || !moofs.length) throw new Fmp4Error('不是 fMP4 结构');
-  const info = audioTrack(u8, dv, moov);
-
+// 分片 MP4：moof→traf→tfhd(默认尺寸/base偏移)+trun(data_offset/逐样本尺寸) 定位样本
+function fragmentFrames(u8: Uint8Array, dv: DataView, moofs: Box[], mdats: Box[], trackId: number): Uint8Array[] {
   const frames: Uint8Array[] = [];
   for (const moof of moofs) {
     // trun 缺 data_offset 时的隐式起点：本 moof 之后第一个 mdat 的载荷
@@ -135,7 +123,7 @@ export function fmp4ToAdts(u8: Uint8Array): Uint8Array {
       const tfhd = child(u8, dv, traf, 'tfhd');
       if (!tfhd) continue;
       const tfFlags = u24(u8, tfhd.payload + 1);
-      if (dv.getUint32(tfhd.payload + 4) !== info.trackId) continue;
+      if (dv.getUint32(tfhd.payload + 4) !== trackId) continue;
       let q = tfhd.payload + 8;
       let baseOff = -1, defSize = 0;
       if (tfFlags & 0x01) { baseOff = Number(dv.getBigUint64(q)); q += 8; }
@@ -165,7 +153,63 @@ export function fmp4ToAdts(u8: Uint8Array): Uint8Array {
       }
     }
   }
-  if (!frames.length) throw new Fmp4Error('fMP4 中未拆出音频帧');
+  return frames;
+}
+
+// 常规 MP4：stsz(样本尺寸表) + stco/co64(块偏移) + stsc(块→样本数映射)
+function tableFrames(u8: Uint8Array, dv: DataView, stbl: Box): Uint8Array[] {
+  const stsz = child(u8, dv, stbl, 'stsz');
+  const stco = child(u8, dv, stbl, 'stco') ?? child(u8, dv, stbl, 'co64');
+  const stsc = child(u8, dv, stbl, 'stsc');
+  if (!stsz || !stco || !stsc) throw new Fmp4Error('常规 MP4 缺 stsz/stco/stsc 采样表');
+  const fixedSize = dv.getUint32(stsz.payload + 4);
+  const count = dv.getUint32(stsz.payload + 8);
+  const sizeAt = (i: number) => fixedSize || dv.getUint32(stsz.payload + 12 + i * 4);
+  const is64 = stco.type === 'co64';
+  const nChunk = dv.getUint32(stco.payload + 4);
+  const chunkOff = (i: number) =>
+    is64 ? Number(dv.getBigUint64(stco.payload + 8 + i * 8)) : dv.getUint32(stco.payload + 8 + i * 4);
+  const scN = dv.getUint32(stsc.payload + 4);
+  const firstAt = (i: number) => dv.getUint32(stsc.payload + 8 + i * 12);
+  const perAt = (i: number) => dv.getUint32(stsc.payload + 8 + i * 12 + 4);
+  const frames: Uint8Array[] = [];
+  let si = 0;
+  for (let c = 1; c <= nChunk && si < count; c++) {
+    // stsc 条目按 first_chunk 升序——取最后一个 first_chunk ≤ c 的条目
+    let e = 0;
+    for (let i = 0; i < scN; i++) {
+      if (firstAt(i) <= c) e = i; else break;
+    }
+    let pos = chunkOff(c - 1);
+    for (let k = 0, per = perAt(e); k < per && si < count; k++, si++) {
+      const sz = sizeAt(si);
+      if (!sz || pos + sz > u8.byteLength) throw new Fmp4Error('MP4 样本越界');
+      frames.push(u8.subarray(pos, pos + sz));
+      pos += sz;
+    }
+  }
+  return frames;
+}
+
+/** MP4/fMP4 字节 → ADTS AAC 流（可直接喂 decodeAudioData）。名字留 fmp4 是历史遗留——两种容器都认 */
+export function fmp4ToAdts(u8: Uint8Array): Uint8Array {
+  const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
+  const tops = [...boxes(u8, dv, 0, u8.byteLength)];
+  const moov = tops.find(b => b.type === 'moov') ?? null;
+  const moofs = tops.filter(b => b.type === 'moof');
+  const mdats = tops.filter(b => b.type === 'mdat');
+  if (!moov) {
+    // 诊断优先：顶层盒类型 + 头部可打印文本（CDN 返的 HTML/JSON 错误页一眼现形）
+    const head = u8.subarray(0, Math.min(32, u8.byteLength));
+    const ascii = head.length && [...head].every(b => b >= 0x20 && b < 0x7f)
+      ? `；头部疑似文本「${String.fromCharCode(...head.subarray(0, 24))}」` : '';
+    throw new Fmp4Error(`不是 MP4 音频：顶层盒=${tops.map(b => b.type).join(',') || '无法解析'}${ascii}`);
+  }
+  const info = audioTrack(u8, dv, moov); // 非 AAC 编码在此抛诊断性错误
+  const frames = moofs.length
+    ? fragmentFrames(u8, dv, moofs, mdats, info.trackId)
+    : tableFrames(u8, dv, info.stbl);
+  if (!frames.length) throw new Fmp4Error(`未拆出音频帧（${moofs.length ? 'fMP4 片段' : '采样表'}路径）`);
 
   // ADTS 固定头 7B/帧：syncword 0xFFF，MPEG-4，无 CRC；profile = objType - 1
   const out = new Uint8Array(frames.reduce((s, f) => s + f.length + 7, 0));

@@ -40,6 +40,20 @@ const hdlr = box('hdlr', u32(0), u32(0), new Uint8Array([0x73, 0x6f, 0x75, 0x6e]
 const moov = (codec?: string) => box('moov',
   box('trak', tkhd, box('mdia', hdlr, box('minf', box('stbl', stsd(codec))))));
 
+// 常规 MP4 的 moov：stbl 里挂采样表 stsz/stsc/stco
+const moovRegular = (dataOff: number) => box('moov',
+  box('trak', tkhd, box('mdia', hdlr, box('minf', box('stbl', cat(
+    stsd(),
+    box('stsz', u32(0), u32(0), u32(3), u32(4), u32(5), u32(6)),  // 逐样本尺寸 4/5/6
+    box('stsc', u32(0), u32(1), u32(1), u32(3), u32(1)),          // first_chunk=1 每块3样本
+    box('stco', u32(0), u32(1), u32(dataOff)),                    // 单块偏移
+  ))))));
+const regularFile = () => {
+  const probe = moovRegular(0);
+  const off = ftyp.length + probe.length + 8; // mdat 载荷起点
+  return cat(ftyp, moovRegular(off), mdat);
+};
+
 const FRAMES = [new Uint8Array([0x11, 0x22, 0x33, 0x44]), new Uint8Array([0xaa, 0xbb, 0xcc, 0xdd, 0xee]), new Uint8Array([0x99, 0x88, 0x77, 0x66, 0x55, 0x44])];
 const mdat = box('mdat', ...FRAMES);
 
@@ -88,13 +102,27 @@ describe('fmp4ToAdts', () => {
     expect(out.subarray(29, 33)).toEqual(new Uint8Array([0xee, 0x99, 0x88, 0x77]));
   });
 
+  it('常规 MP4：stsz/stco/stsc 采样表路径逐帧拆出', () => {
+    const out = fmp4ToAdts(regularFile());
+    expect(out.length).toBe(36);
+    expect([out[0], out[1], out[2]]).toEqual([0xff, 0xf1, 0x50]);
+    expect(out.subarray(7, 11)).toEqual(FRAMES[0]);
+    expect(out.subarray(18, 23)).toEqual(FRAMES[1]);
+    expect(out.subarray(30, 36)).toEqual(FRAMES[2]);
+  });
+
   it('非 AAC 编码（ec-3）→ 明确报错', () => {
     const probe = mkMoof(0);
     const file = cat(ftyp, moov('ec-3'), mkMoof(probe.length + 8), mdat);
     expect(() => fmp4ToAdts(file)).toThrowError(/ec-3.*不支持/);
   });
 
-  it('无 moof（非 fMP4）→ 明确报错', () => {
-    expect(() => fmp4ToAdts(cat(ftyp, moov(), mdat))).toThrowError(Fmp4Error);
+  it('常规 MP4 缺采样表 → 明确报错', () => {
+    expect(() => fmp4ToAdts(cat(ftyp, moov(), mdat))).toThrowError(/采样表/);
+  });
+
+  it('非 MP4 内容（HTML 错误页）→ 报错带头部文本嗅探', () => {
+    const html = new TextEncoder().encode('<!DOCTYPE html><html><head>error');
+    expect(() => fmp4ToAdts(html)).toThrowError(/头部疑似文本/);
   });
 });
