@@ -96,9 +96,10 @@ export default defineBackground(() => {
             sendResponse({ ok: true });
             break;
           case 'CLEAR_CACHE': {
-            // 只清 sum:/mm:/qa: 前缀的缓存键，保留 settings 等非缓存数据
+            // 只清 sum:/mm:/qa:/tr: 前缀的缓存键，保留 settings 等非缓存数据
             const all = await browser.storage.local.get(null);
-            const keys = Object.keys(all).filter(k => k.startsWith('sum:') || k.startsWith('mm:') || k.startsWith('qa:'));
+            const keys = Object.keys(all).filter(k =>
+              k.startsWith('sum:') || k.startsWith('mm:') || k.startsWith('qa:') || k.startsWith('tr:'));
             if (keys.length) await browser.storage.local.remove(keys);
             sendResponse({ ok: true, cleared: keys.length });
             break;
