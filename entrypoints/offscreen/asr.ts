@@ -33,6 +33,8 @@ async function detectDevice(): Promise<'webgpu' | 'wasm'> {
 }
 
 let cur: { key: string; pipe: Promise<any> } | null = null;
+// 最近一次成功加载用的设备——preload 响应回显给设置页（GPU/CPU）
+let lastDevice: 'webgpu' | 'wasm' | null = null;
 
 // 模型懒加载：首个分片触发下载（进度经 ASR_PROGRESS 转发给面板），之后复用；
 // 失败清缓存下次重试——不把坏 promise 留活口
@@ -40,8 +42,11 @@ function getPipeline(model: string, tabId?: number): Promise<any> {
   const modelId = MODEL_IDS[model] ?? MODEL_IDS['whisper-base'];
   if (cur?.key === modelId) return cur.pipe;
   const report = (i: number, n: number, delta: string) => {
-    if (tabId === undefined) return;
-    browser.runtime.sendMessage({ type: 'ASR_PROGRESS', tabId, info: { stage: 'asr_model', i, n, delta } }).catch(() => {});
+    // 广播：SW 按 tabId 转发面板；选项页直接收听（preload 进度）
+    browser.runtime.sendMessage({
+      type: 'ASR_PROGRESS', tabId, model: modelId,
+      info: { stage: 'asr_model', i, n, delta },
+    }).catch(() => {});
   };
   const p = (async () => {
     const device = await detectDevice();
@@ -61,17 +66,22 @@ function getPipeline(model: string, tabId?: number): Promise<any> {
         }
       },
     });
-    try {
-      return await make();
-    } catch (e) {
-      // 大概率是 huggingface.co 不可达（大陆）——切镜像重试一次
-      (env as any).remoteHost = HF_MIRROR;
+    const run = async () => {
       try {
         return await make();
-      } catch {
-        throw e; // 镜像也失败时抛原始错误（信息更有诊断价值）
+      } catch (e) {
+        // 大概率是 huggingface.co 不可达（大陆）——切镜像重试一次
+        (env as any).remoteHost = HF_MIRROR;
+        try {
+          return await make();
+        } catch {
+          throw e; // 镜像也失败时抛原始错误（信息更有诊断价值）
+        }
       }
-    }
+    };
+    const obj = await run();
+    lastDevice = device;
+    return obj;
   })();
   cur = { key: modelId, pipe: p };
   p.catch(() => { if (cur?.pipe === p) cur = null; });
@@ -133,6 +143,11 @@ browser.runtime.onMessage.addListener((msg: any, _sender, sendResponse) => {
       if (msg.kind === 'transcribe') {
         const r = await transcribe(String(msg.b64 ?? ''), String(msg.model ?? ''), msg.tabId);
         return sendResponse(r);
+      }
+      if (msg.kind === 'preload') {
+        // 设置页预下载：加载即全量下载+编译；device 回显 GPU/CPU
+        await getPipeline(String(msg.model ?? ''));
+        return sendResponse({ ok: true, device: lastDevice });
       }
       return sendResponse({ ok: false, error: 'unknown kind' });
     } catch (e) {

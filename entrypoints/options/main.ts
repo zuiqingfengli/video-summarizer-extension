@@ -1,6 +1,7 @@
 import { browser } from 'wxt/browser';
 import { DEFAULT_SETTINGS, endpointOrigin, ensureEndpointPermission } from '../../lib/settings';
 import { deleteHistoryEntry, listHistory } from '../../lib/history';
+import { createOffscreenSender } from '../../lib/llm/gemini-nano';
 import { t } from '../../lib/i18n';
 import type { Settings } from '../../lib/types';
 
@@ -63,8 +64,131 @@ function syncAsrMode() {
   const local = ($('asrMode') as unknown as HTMLSelectElement).value === 'local';
   ASR_API_ROWS.forEach(el => { el.style.display = local ? 'none' : ''; });
   ($('asrLocalRow') as HTMLElement).style.display = local ? '' : 'none';
+  ($('asrModelBox') as HTMLElement).style.display = local ? '' : 'none';
 }
 $('asrMode').addEventListener('change', syncAsrMode);
+
+// —— 本地 ASR 模型管理 ——
+// transformers.js 把模型文件存进 Cache Storage（'transformers-cache'），
+// 这里直接按 URL 里的模型 id 统计/清理；预下载走 offscreen 的 preload 消息。
+const ASR_MODEL_IDS = ['whisper-tiny', 'whisper-base', 'whisper-small'];
+const ASR_CACHE = 'transformers-cache';
+let preloadBusy = false;
+
+async function asrCacheStats(): Promise<Map<string, { files: number; bytes: number }>> {
+  const out = new Map<string, { files: number; bytes: number }>();
+  try {
+    if (!('caches' in globalThis) || !(await caches.has(ASR_CACHE))) return out;
+    const cache = await caches.open(ASR_CACHE);
+    for (const req of await cache.keys()) {
+      const m = /\/(whisper-(?:tiny|base|small))\//.exec(req.url);
+      if (!m) continue;
+      const s = out.get(m[1]) ?? { files: 0, bytes: 0 };
+      s.files++;
+      try {
+        const res = await cache.match(req);
+        const len = Number(res?.headers.get('content-length') ?? 0);
+        if (len > 0) s.bytes += len;
+      } catch { /* 单文件体积读取失败不影响统计 */ }
+      out.set(m[1], s);
+    }
+  } catch { /* Cache API 不可用时按未下载显示 */ }
+  return out;
+}
+
+async function deleteAsrModel(id: string) {
+  try {
+    if (!('caches' in globalThis) || !(await caches.has(ASR_CACHE))) return;
+    const cache = await caches.open(ASR_CACHE);
+    await Promise.all(
+      (await cache.keys()).filter(r => r.url.includes(`/${id}/`)).map(r => cache.delete(r)),
+    );
+  } catch { /* 清理失败下次重试即可 */ }
+}
+
+const setModelStat = (id: string, text: string) => {
+  const el = document.getElementById(`asrstat-${id}`);
+  if (el) el.textContent = text;
+};
+
+const preloadSend = createOffscreenSender({
+  target: 'asr-offscreen',
+  timeoutMs: 900_000,
+  timeoutError: () => new Error(t('asrModelTimeout')),
+});
+
+async function preloadAsrModel(id: string) {
+  preloadBusy = true;
+  let fail = '';
+  setModelStat(id, `${t('asrModelLoading')}…`);
+  try {
+    const res: any = await preloadSend('preload', { model: id });
+    if (!res?.ok) throw new Error(String(res?.error ?? 'no response'));
+    showStatus(t(res.device === 'webgpu' ? 'asrModelReadyGpu' : 'asrModelReadyCpu'));
+  } catch (e) {
+    fail = t('asrModelFail', String((e as Error)?.message ?? e).slice(0, 120));
+  } finally {
+    preloadBusy = false;
+    await renderAsrModels();
+    if (fail) setModelStat(id, fail);
+  }
+}
+
+async function renderAsrModels() {
+  const box = $('asrModels');
+  box.textContent = '';
+  const stats = await asrCacheStats();
+  for (const id of ASR_MODEL_IDS) {
+    const row = document.createElement('div');
+    row.className = 'mrow';
+
+    const name = document.createElement('span');
+    name.className = 'mname';
+    name.textContent = id;
+    row.appendChild(name);
+
+    const stat = document.createElement('span');
+    stat.className = 'mstat';
+    stat.id = `asrstat-${id}`;
+    const s = stats.get(id);
+    stat.textContent = s?.files
+      ? t('asrModelCached', [String(s.files), s.bytes > 0 ? ` ~${Math.max(1, Math.round(s.bytes / 1048576))}MB` : ''])
+      : t('asrModelNone');
+    row.appendChild(stat);
+
+    const dl = document.createElement('button');
+    dl.className = 'mbtn dl';
+    dl.textContent = t('btnDownload');
+    dl.disabled = preloadBusy;
+    dl.addEventListener('click', () => void preloadAsrModel(id));
+    row.appendChild(dl);
+
+    const del = document.createElement('button');
+    del.className = 'mbtn danger';
+    del.textContent = t('btnDelete');
+    del.disabled = preloadBusy || !s?.files;
+    del.addEventListener('click', async () => {
+      del.disabled = true;
+      await deleteAsrModel(id);
+      void renderAsrModels();
+    });
+    row.appendChild(del);
+
+    box.appendChild(row);
+  }
+}
+
+// offscreen 的 ASR_PROGRESS 是广播——选项页直接收听（SW 只转发给发起标签页）。
+// 该消息只在模型下载期间发出，谁触发的下载都会同步刷新对应行进度。
+browser.runtime.onMessage.addListener((msg: any) => {
+  if (msg?.type !== 'ASR_PROGRESS') return;
+  const id = String(msg.model ?? '').split('/').pop() ?? '';
+  const info = msg.info ?? {};
+  const text = info.delta
+    ? `${t('asrModelLoading')} ${info.i}/${info.n} ${info.delta}`
+    : `${t('asrModelLoading')} ${info.i}/${info.n}`;
+  setModelStat(id, text);
+});
 
 $('save').addEventListener('click', async () => {
   const btn = $('save') as unknown as HTMLButtonElement;
@@ -198,3 +322,4 @@ async function renderHistory() {
 
 void load();
 void renderHistory();
+void renderAsrModels();
