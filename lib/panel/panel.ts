@@ -470,6 +470,13 @@ export class SummaryPanel {
         this.ccLoaded = true;
         l.textContent = '';
         for (const s of res.segments) this.renderCcRow(l, s);
+        // 溯源行：字幕归属 cid/服务端标题/段数——内容与视频不符时直接据此定位
+        if (res.debug) {
+          const dbg = document.createElement('div');
+          dbg.className = 'vs-debug';
+          dbg.textContent = res.debug;
+          l.appendChild(dbg);
+        }
       } else {
         l.innerHTML = `<p class="vs-err">${escapeHtml(errText(res, 'errTranscript'))}</p><button class="vs-retry">${t('btnRetry')}</button>`;
         l.querySelector('.vs-retry')?.addEventListener('click', () => void this.showTranscript());

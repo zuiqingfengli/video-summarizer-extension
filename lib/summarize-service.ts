@@ -13,7 +13,7 @@ import { buildQaPrompt } from './summarize/qa-prompt';
 import { generateMindmap } from './summarize/mindmap';
 import { buildMarkdown, buildSrt, exportFilename } from './export';
 import { shareSummaryToTelegraph } from './share';
-import { loadTranscript, putTranscript, transcriptKey, videoStoreId } from './transcript-store';
+import { loadTranscript, putTranscriptFor, transcriptKey, videoStoreId } from './transcript-store';
 import { videoUrl } from './history';
 
 export interface SummarizeRequest extends VideoRef {
@@ -158,9 +158,10 @@ export async function handleSummarize(req: SummarizeRequest, deps?: Partial<Deps
       onProgress: progress,
       onDelta: progress ? delta => progress({ stage: 'stream', delta }) : undefined,
     });
-    // transcript 存入 store（内存 + storage 写穿）供问答/导出/导图复用
+    // transcript 存入 store（内存 + storage 写穿）供问答/导出/导图复用；
+    // 键锚定 resolvedCid（fetch 纠错后的权威值）——脏 cid 键写不进错内容
     // （缓存命中路径不 fetch，也就无 transcript 可写）
-    putTranscript(transcriptKey(req.source, req.videoId, req.cid, req.p), transcript, d.storage);
+    putTranscriptFor(req.source, req, transcript, d.storage);
     // 降级结果（rawText）可能是瞬时故障导致，不缓存——下次打开应重试
     // ASR 部分转写同理不缓存——配额恢复后重试应拿全量而非命中残缺结果
     // setCached 失败（配额满/序列化错误）不应把成功结果变成报错
@@ -205,11 +206,11 @@ export async function handleAsk(req: AskRequest, deps?: Partial<Deps>): Promise<
     const settings = await d.getSettings();
     // store miss 时用请求携带的 payload（source/videoId/cid/tracks）回源——SW 重启后自动恢复
     const key = transcriptKey(req.source, req.videoId, req.cid, req.p);
-    let transcript = await loadTranscript(key, d.storage);
+    let transcript = await loadTranscript(key, d.storage, { videoId: req.videoId, cid: req.cid });
     if (!transcript) {
       transcript = await d.fetchTranscript(req, settings, undefined, d.fetchAudio, d.localAsr);
       // 空结果不写入 store——否则重试路径不再回源
-      if (transcript.segments.length) putTranscript(key, transcript, d.storage);
+      if (transcript.segments.length) putTranscriptFor(req.source, req, transcript, d.storage);
     }
     if (!transcript.segments.length) throw new VideoSummaryError('NO_CAPTIONS', '字幕内容为空');
     let context = formatSegments(transcript.segments);
@@ -275,7 +276,7 @@ export async function handleGetQaHistory(req: VideoRef, deps?: Partial<Deps>): P
 }
 
 export type TranscriptViewResponse =
-  | { ok: true; segments: TranscriptSegment[]; title: string; trackKind: string; language?: string }
+  | { ok: true; segments: TranscriptSegment[]; title: string; trackKind: string; language?: string; debug?: string }
   | { ok: false; code: string; message: string };
 
 // 面板「字幕」tab 三级获取：store → 请求携带（YouTube 页面侧已抓）→ 回源；
@@ -286,7 +287,7 @@ export async function handleGetTranscript(req: VideoRef, deps?: Partial<Deps>): 
     req = await d.canonicalize(req);
     const settings = await d.getSettings();
     const tkey = transcriptKey(req.source, req.videoId, req.cid, req.p);
-    let t = await loadTranscript(tkey, d.storage);
+    let t = await loadTranscript(tkey, d.storage, { videoId: req.videoId, cid: req.cid });
     if (!t) {
       if (req.segments?.length) {
         t = {
@@ -294,14 +295,17 @@ export async function handleGetTranscript(req: VideoRef, deps?: Partial<Deps>): 
           trackKind: req.trackKind ?? 'auto', language: req.language,
           segments: req.segments,
         };
-        putTranscript(tkey, t, d.storage);
+        putTranscriptFor(req.source, req, t, d.storage);
       } else {
         t = await d.fetchTranscript(req as SummarizeRequest, settings, undefined, d.fetchAudio, d.localAsr);
-        if (t.segments.length) putTranscript(tkey, t, d.storage);
+        if (t.segments.length) putTranscriptFor(req.source, req, t, d.storage);
       }
     }
     if (!t.segments.length) throw new VideoSummaryError('NO_CAPTIONS', '字幕内容为空');
-    return { ok: true, segments: t.segments, title: t.title || req.title || '', trackKind: t.trackKind, language: t.language };
+    // 溯源行：字幕归属 cid + 服务端标题 + 段数——内容再不对时一眼可辨是
+    // 键串了还是数据本身就错
+    const debug = `p${req.p ?? 1} c${t.resolvedCid ?? req.cid ?? '-'}「${(t.title || '').slice(0, 18) || '-'}」${t.segments.length}段 ${t.trackKind}/${t.language ?? '-'}`;
+    return { ok: true, segments: t.segments, title: t.title || req.title || '', trackKind: t.trackKind, language: t.language, debug };
   } catch (e: any) {
     return errorResult(e);
   }
@@ -337,10 +341,10 @@ export async function handleMindmap(req: MindmapRequest, deps?: Partial<Deps>): 
     };
     // transcript 与 handleAsk 同策略：store hit 直接用，miss 回源并写回 store
     const tkey = transcriptKey(req.source, req.videoId, req.cid, req.p);
-    let transcript = await loadTranscript(tkey, d.storage);
+    let transcript = await loadTranscript(tkey, d.storage, { videoId: req.videoId, cid: req.cid });
     if (!transcript) {
       transcript = await d.fetchTranscript(req, settings, undefined, d.fetchAudio, d.localAsr);
-      if (transcript.segments.length) putTranscript(tkey, transcript, d.storage);
+      if (transcript.segments.length) putTranscriptFor(req.source, req, transcript, d.storage);
     }
     if (!transcript.segments.length) throw new VideoSummaryError('NO_CAPTIONS', '字幕内容为空');
     let context = formatSegments(transcript.segments);
@@ -382,10 +386,10 @@ export async function handleExport(req: ExportRequest, deps?: Partial<Deps>): Pr
     if (req.kind === 'srt') {
       // transcript：store hit 直接用，miss 回源并写回 store（导出不调 LLM）
       const tkey = transcriptKey(req.source, req.videoId, req.cid, req.p);
-      let transcript = await loadTranscript(tkey, d.storage);
+      let transcript = await loadTranscript(tkey, d.storage, { videoId: req.videoId, cid: req.cid });
       if (!transcript) {
         transcript = await d.fetchTranscript(req, settings, undefined, d.fetchAudio, d.localAsr);
-        if (transcript.segments.length) putTranscript(tkey, transcript, d.storage);
+        if (transcript.segments.length) putTranscriptFor(req.source, req, transcript, d.storage);
       }
       if (!transcript.segments.length) throw new VideoSummaryError('NO_CAPTIONS', '字幕内容为空');
       return { ok: true, filename: exportFilename(vid, 'srt'), content: buildSrt(transcript.segments) };
@@ -402,7 +406,8 @@ export async function handleExport(req: ExportRequest, deps?: Partial<Deps>): Pr
     if (!cacheTrusted(summary, req.source)) return { ok: false, code: 'FETCH_FAILED', message: '请先生成总结' };
     const url = summary!._url || videoUrl(req.source, req.videoId, req.p);
     const title = req.title || summary!._title
-      || (await loadTranscript(transcriptKey(req.source, req.videoId, req.cid, req.p), d.storage))?.title
+      || (await loadTranscript(transcriptKey(req.source, req.videoId, req.cid, req.p), d.storage,
+        { videoId: req.videoId, cid: req.cid }))?.title
       || req.videoId;
     return { ok: true, filename: exportFilename(vid, 'md'), content: buildMarkdown(summary!, { title, url }) };
   } catch (e: any) {

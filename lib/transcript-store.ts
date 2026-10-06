@@ -30,6 +30,20 @@ export function putTranscript(k: string, t: TranscriptResult, storage?: KVStore)
   }
 }
 
+// 按「转写结果自己的权威身份」写入：resolvedCid（fetch 内部纠错后的值）优先于
+// 请求携带的 cid——QA 历史键同样锚定 resolvedCid，这里一致才不会把内容写到
+// 不属于它的键下。请求 cid 与 resolvedCid 分歧时双写，两条键都查得到。
+export function putTranscriptFor(
+  source: string, ref: { videoId: string; cid?: number; p?: number },
+  t: TranscriptResult, storage?: KVStore,
+): void {
+  const resolved = source === 'bilibili' ? (t.resolvedCid ?? ref.cid) : ref.cid;
+  const main = transcriptKey(source, ref.videoId, resolved, ref.p);
+  putTranscript(main, t, storage);
+  const alt = transcriptKey(source, ref.videoId, ref.cid, ref.p);
+  if (alt !== main) putTranscript(alt, t, storage);
+}
+
 export function getTranscript(k: string): TranscriptResult | undefined {
   const t = store.get(k);
   if (t) { store.delete(k); store.set(k, t); } // 命中也刷新热度
@@ -37,14 +51,24 @@ export function getTranscript(k: string): TranscriptResult | undefined {
 }
 
 // 二级读：内存 miss → storage.local；命中回填内存（LRU 热度语义同 getTranscript）。
-// 过期/空载荷按 miss 处理（顺手清掉过期条目）
-export async function loadTranscript(k: string, storage: KVStore): Promise<TranscriptResult | undefined> {
+// 过期/空载荷按 miss 处理（顺手清掉过期条目）。
+// expected 溯源校验：持久层跨会话复活，键若曾被脏状态写歪（错 cid 键下存了别的
+// 分P/视频的内容），命中即错——按 videoId/resolvedCid 拒收并清除脏条目
+export async function loadTranscript(
+  k: string, storage: KVStore,
+  expected?: { videoId?: string; cid?: number },
+): Promise<TranscriptResult | undefined> {
+  const bad = (t: TranscriptResult | undefined) =>
+    !!t && ((expected?.videoId !== undefined && t.videoId !== expected.videoId)
+      || (expected?.cid !== undefined && t.resolvedCid !== undefined && t.resolvedCid !== expected.cid));
   const hit = getTranscript(k);
-  if (hit) return hit;
+  if (hit && !bad(hit)) return hit;
+  if (hit) store.delete(k); // 脏内存项拒收并清除
   try {
     const r = await storage.get(PERSIST + k);
     const v = r?.[PERSIST + k] as (TranscriptResult & { _cachedAt?: number }) | undefined;
     if (!v?.segments?.length) return undefined;
+    if (bad(v)) { storage.remove(PERSIST + k).catch(() => {}); return undefined; }
     if (typeof v._cachedAt === 'number' && Date.now() - v._cachedAt > TTL_MS) {
       storage.remove(PERSIST + k).catch(() => {});
       return undefined;

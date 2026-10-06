@@ -75,7 +75,8 @@ describe('handleAsk', () => {
       .toMatchObject({ ok: false, code: 'FETCH_FAILED' });
   });
   it('uses different store keys for different bilibili cids', async () => {
-    const d = deps();
+    // 回显请求的 videoId——与生产 fetchTranscript 一致（溯源校验要求内容归属匹配）
+    const d = deps({ fetchTranscript: vi.fn(async (req: any) => ({ ...tr, videoId: req.videoId })) });
     await handleAsk({ source: 'bilibili', videoId: 'BV1', cid: 100, question: 'q' }, d);
     await handleAsk({ source: 'bilibili', videoId: 'BV1', cid: 200, question: 'q' }, d);
     expect(d.fetchTranscript).toHaveBeenCalledTimes(2); // 分 P 不串 transcript

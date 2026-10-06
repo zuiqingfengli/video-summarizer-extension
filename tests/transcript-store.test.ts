@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import {
-  transcriptKey, videoStoreId, putTranscript, getTranscript, loadTranscript,
-  _clearTranscriptStore,
+  transcriptKey, videoStoreId, putTranscript, putTranscriptFor, getTranscript,
+  loadTranscript, _clearTranscriptStore,
 } from '../lib/transcript-store';
 import type { KVStore, TranscriptResult } from '../lib/types';
 
@@ -100,5 +100,47 @@ describe('持久层（storage.local 写穿）', () => {
     storage.data['tr:youtube:v1'] = { ...tr('v1'), _cachedAt: Date.now() - 31 * 24 * 3600_000 };
     expect(await loadTranscript('youtube:v1', storage)).toBeUndefined();
     await vi.waitFor(() => expect(storage.data['tr:youtube:v1']).toBeUndefined());
+  });
+
+  it('putTranscriptFor：resolvedCid 与请求 cid 分歧时双写，两键命中同一内容', async () => {
+    const storage = fakeStorage();
+    const t: TranscriptResult = { ...tr('BV1'), resolvedCid: 555 };
+    putTranscriptFor('bilibili', { videoId: 'BV1', cid: 999, p: 2 }, t, storage);
+    // 权威键（resolvedCid）与请求键（cid）都能命中——读方按哪个键解析都不丢
+    expect(getTranscript('bilibili:BV1-c555')?.videoId).toBe('BV1');
+    expect(getTranscript('bilibili:BV1-c999')?.videoId).toBe('BV1');
+    await vi.waitFor(() => {
+      expect(storage.data['tr:bilibili:BV1-c555']).toBeTruthy();
+      expect(storage.data['tr:bilibili:BV1-c999']).toBeTruthy();
+    });
+  });
+
+  it('溯源校验：持久层条目 videoId 与请求不符 → 拒收并清脏', async () => {
+    const storage = fakeStorage();
+    // 模拟脏键：BV缅北 的键下躺着别的视频（BV宫泽）的转写
+    storage.data['tr:bilibili:BV缅北-p1'] = { ...tr('BV宫泽'), _cachedAt: Date.now() };
+    const t = await loadTranscript('bilibili:BV缅北-p1', storage, { videoId: 'BV缅北' });
+    expect(t).toBeUndefined();
+    await vi.waitFor(() => expect(storage.data['tr:bilibili:BV缅北-p1']).toBeUndefined());
+    // 不带 expected 的旧行为不受影响（向后兼容）
+    storage.data['tr:bilibili:BV缅北-p1'] = { ...tr('BV宫泽'), _cachedAt: Date.now() };
+    expect((await loadTranscript('bilibili:BV缅北-p1', storage))?.videoId).toBe('BV宫泽');
+  });
+
+  it('溯源校验：resolvedCid 与请求 cid 不符（错分P条目）→ 拒收并清除', async () => {
+    const storage = fakeStorage();
+    storage.data['tr:bilibili:BV1-c111'] = {
+      ...tr('BV1'), resolvedCid: 222, _cachedAt: Date.now(),
+    };
+    storage.data['tr:bilibili:BV1-c222'] = {
+      ...tr('BV1'), resolvedCid: 222, _cachedAt: Date.now(),
+    };
+    // 错分P条目（键 c111 但内容属 c222）→ 拒收并清脏
+    expect(await loadTranscript('bilibili:BV1-c111', storage,
+      { videoId: 'BV1', cid: 111 })).toBeUndefined();
+    await vi.waitFor(() => expect(storage.data['tr:bilibili:BV1-c111']).toBeUndefined());
+    // 归属一致的条目正常命中
+    expect((await loadTranscript('bilibili:BV1-c222', storage,
+      { videoId: 'BV1', cid: 222 }))?.videoId).toBe('BV1');
   });
 });
