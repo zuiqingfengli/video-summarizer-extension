@@ -174,6 +174,20 @@ async function transcribe(b64: string, model: string, tabId?: number, device?: s
 
 const errPayload = (e: unknown) => ({ ok: false as const, error: e instanceof Error ? e.message : String(e) });
 
+// 长任务保活：转写/预载动辄几十分钟且静默无消息——Chrome 会当空闲文档回收
+// offscreen，SW 等待期间也可能被终止（通道暴毙 → "channel closed" 裸错）。
+// 有活干时每 20s 戳一次 runtime：消息事件同时给文档和 SW 续命；空闲不心跳，
+// 让 Chrome 照常用完即收（模型占内存不小，别长期挂住）
+let heartbeat: ReturnType<typeof setInterval> | null = null;
+const startHeartbeat = () => {
+  heartbeat ??= setInterval(() => {
+    browser.runtime.sendMessage({ type: 'ASR_PING' }).catch(() => {});
+  }, 20_000);
+};
+const stopHeartbeat = () => {
+  if (heartbeat) { clearInterval(heartbeat); heartbeat = null; }
+};
+
 browser.runtime.onMessage.addListener((msg: any, _sender, sendResponse) => {
   // 非本组件消息不同步返回 true、也不响应——避免抢占发给其它上下文的响应。
   if (msg?.target !== 'asr-offscreen') return undefined as never;
@@ -181,6 +195,7 @@ browser.runtime.onMessage.addListener((msg: any, _sender, sendResponse) => {
     try {
       // sender 协议：载荷在 prompt 字段里（{target, kind, prompt}）
       const p = msg.prompt ?? {};
+      startHeartbeat();
       if (msg.kind === 'transcribe') {
         if (!p.b64) return sendResponse({ ok: false, error: '音频数据为空（消息载荷缺失）' });
         const r = await transcribe(String(p.b64), String(p.model ?? ''), p.tabId, p.device);
@@ -194,6 +209,8 @@ browser.runtime.onMessage.addListener((msg: any, _sender, sendResponse) => {
       return sendResponse({ ok: false, error: 'unknown kind' });
     } catch (e) {
       sendResponse(errPayload(e));
+    } finally {
+      stopHeartbeat();
     }
   })();
   return true; // 异步响应

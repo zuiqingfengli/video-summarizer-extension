@@ -125,6 +125,17 @@ describe('createOffscreenSender', () => {
     await expect(send('availability')).rejects.toThrow('Receiving end does not exist');
     expect(sendMessage).toHaveBeenCalledTimes(3); // 初次 + 2 次重试
   });
+  it('retries channel-closed errors (offscreen 被杀/空闲回收)', async () => {
+    const closed = () => new Error(
+      'A listener indicated an asynchronous response by returning true, '
+      + 'but the message channel closed before a response was received');
+    const sendMessage = vi.fn()
+      .mockRejectedValueOnce(closed())
+      .mockResolvedValueOnce({ ok: true });
+    const send = createOffscreenSender({ sendMessage, retryDelays: [1] });
+    expect(await send('transcribe', { b64: 'x' })).toEqual({ ok: true });
+    expect(sendMessage).toHaveBeenCalledTimes(2);
+  });
   it('does not retry business errors', async () => {
     const sendMessage = vi.fn().mockRejectedValue(new Error('quota exceeded'));
     const send = createOffscreenSender({ sendMessage, retryDelays: [1, 1, 1] });

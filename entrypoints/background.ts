@@ -18,6 +18,11 @@ export default defineBackground(() => {
       sendResponse({ ok: true });
       return true;
     }
+    // offscreen 长任务保活心跳——消息事件本身就在给 SW 续命，廉价响应即可
+    if (msg?.type === 'ASR_PING') {
+      sendResponse({ ok: true });
+      return true;
+    }
     // ASR 音频走页面上下文下载（Referer=视频页 URL，bilivideo 防盗链放行）；
     // Range 分片拼装——单条消息回不了整段音频
     const tabId = _sender.tab?.id;

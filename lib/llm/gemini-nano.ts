@@ -103,10 +103,15 @@ export interface OffscreenSenderOptions {
   sendMessage?: (msg: unknown) => Promise<any>;
 }
 
-// runtime.sendMessage 在接收端（offscreen 监听器）未就绪 / 通道关闭时的典型报错文案
+// runtime.sendMessage 在接收端（offscreen 监听器）未就绪 / 通道关闭时的典型报错文案。
+// 「listener indicated...channel closed」= offscreen 文档中途被杀（OOM/空闲回收）——
+// 同样属连接类，值得重发（发送方会顺带重建文档）
 function isConnectionError(e: unknown): boolean {
   const msg = String((e as Error)?.message ?? e);
-  return msg.includes('Receiving end does not exist') || msg.includes('Could not establish connection');
+  return msg.includes('Receiving end does not exist')
+    || msg.includes('Could not establish connection')
+    || msg.includes('message channel closed')
+    || msg.includes('asynchronous response');
 }
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));

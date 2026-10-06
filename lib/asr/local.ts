@@ -13,6 +13,9 @@ const getSender = () => sender ??= createOffscreenSender({
   target: 'asr-offscreen',
   timeoutMs: 900_000,
   timeoutError: () => new VideoSummaryError('FETCH_FAILED', '本地语音识别超时'),
+  // offscreen 被杀（OOM/空闲回收）算连接错误自动重发——重试要重新解码+推理，
+  // 代价不小，故只留 2 次而非默认 3 次
+  retryDelays: [100, 500],
 });
 
 function blobToB64(buf: ArrayBuffer): string {
@@ -34,7 +37,14 @@ export async function transcribeLocalChunk(
   audio: Blob, model: string, tabId?: number, device?: string,
   send: (kind: string, payload: unknown) => Promise<any> = (k, p) => getSender()(k, p),
 ): Promise<{ segments: TranscriptSegment[]; language?: string }> {
-  const res: any = await send('transcribe', { b64: blobToB64(await audio.arrayBuffer()), model, tabId, device });
+  let res: any;
+  try {
+    res = await send('transcribe', { b64: blobToB64(await audio.arrayBuffer()), model, tabId, device });
+  } catch (e) {
+    // 通道级失败（offscreen 被杀/重建次数用尽）也统一包装——裸英文异常直接进面板不友好
+    throw new VideoSummaryError('FETCH_FAILED',
+      `本地语音识别失败: ${String((e as Error)?.message ?? e).slice(0, 160)}`);
+  }
   if (!res?.ok) {
     throw new VideoSummaryError('FETCH_FAILED', `本地语音识别失败: ${String(res?.error ?? '无响应').slice(0, 160)}`);
   }

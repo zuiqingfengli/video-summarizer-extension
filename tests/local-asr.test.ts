@@ -32,6 +32,12 @@ describe('transcribeLocalChunk', () => {
       .rejects.toMatchObject({ code: 'FETCH_FAILED', message: expect.stringContaining('模型下载失败') });
   });
 
+  it('send 裸拒绝（offscreen 通道死亡）→ 包装为带前缀的 FETCH_FAILED', async () => {
+    const send = vi.fn(async () => { throw new Error('message channel closed'); });
+    await expect(transcribeLocalChunk(new Blob(['x']), 'whisper-base', 1, undefined, send))
+      .rejects.toMatchObject({ code: 'FETCH_FAILED', message: expect.stringContaining('本地语音识别失败') });
+  });
+
   it('ok:true 但 segments 为空 → NO_CAPTIONS', async () => {
     const send = vi.fn(async () => ({ ok: true, segments: [] }));
     await expect(transcribeLocalChunk(new Blob(['x']), 'whisper-base', 1, undefined, send))
