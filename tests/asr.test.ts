@@ -418,6 +418,23 @@ describe('transcribeBilibiliAudio（ASR 兜底集成）', () => {
     expect(t.coverageSec).toBeGreaterThan(30); // 覆盖到第 2 片起点附近
   });
 
+  it('注入自定义转写器（本地 ASR）→ 走注入实现而非 Whisper 端点', async () => {
+    const fetcher = vi.fn(async (url: any) => {
+      const u = String(url);
+      if (u.includes('/web-interface/view')) return viewStub(42) as any;
+      if (u.includes('/playurl')) return playurlJson([{ bandwidth: 1, baseUrl: 'https://x/m.m4a' }]) as any;
+      if (u === 'https://x/m.m4a') return { ok: true, blob: async () => new Blob(['a']) } as any;
+      if (u.includes('/audio/transcriptions')) throw new Error('不应调用 Whisper 端点');
+      throw new Error('unexpected ' + u);
+    });
+    const transcribe = vi.fn(async () => ({ segments: [{ start: 1, duration: 2, text: 'local' }], language: 'zh' }));
+    const t = await transcribeBilibiliAudio('BV1', 1, { asrEndpoint: '', asrApiKey: '', asrModel: '' },
+      fetcher as any, undefined, undefined, undefined, transcribe);
+    expect(transcribe).toHaveBeenCalledTimes(1);
+    expect(t.segments[0].text).toBe('local');
+    expect(t.language).toBe('zh');
+  });
+
   it('首片就失败 → 原样抛错（无内容可降级）', async () => {
     const fetcher = vi.fn(async (url: any) => {
       const u = String(url);
@@ -491,5 +508,29 @@ describe('defaultFetchTranscript：NO_CAPTIONS → ASR 兜底', () => {
     await expect(defaultFetchTranscript({ source: 'bilibili', videoId: 'BV9', cid: 42, p: 1 }, settings))
       .rejects.toMatchObject({ code: 'NO_CAPTIONS' });
     expect(calls.some(u => u.includes('playurl'))).toBe(false);
+  });
+
+  it('asrMode=local：无需 key/endpoint，走注入的 localAsr 分片转写', async () => {
+    stubBilibiliNoCaps();
+    const settings: Settings = {
+      ...DEFAULT_SETTINGS, asrEnabled: true, asrMode: 'local',
+      asrApiKey: '', asrEndpoint: '', asrLocalModel: 'whisper-base',
+    };
+    const localAsr = vi.fn(async (audio: Blob, model: string) => {
+      expect(model).toBe('whisper-base');
+      expect(audio.size).toBeGreaterThan(0);
+      return { segments: [{ start: 0, duration: 1, text: '本地字幕' }], language: 'zh' };
+    });
+    const t = await defaultFetchTranscript(
+      { source: 'bilibili', videoId: 'BV9', cid: 42, p: 1 }, settings, undefined, undefined, localAsr);
+    expect(localAsr).toHaveBeenCalledTimes(1);
+    expect(t.segments[0].text).toBe('本地字幕');
+  });
+
+  it('asrMode=local 但 localAsr 通道缺失 → FETCH_FAILED（不静默打 Whisper）', async () => {
+    stubBilibiliNoCaps();
+    const settings: Settings = { ...DEFAULT_SETTINGS, asrEnabled: true, asrMode: 'local' };
+    await expect(defaultFetchTranscript({ source: 'bilibili', videoId: 'BV9', cid: 42, p: 1 }, settings))
+      .rejects.toMatchObject({ code: 'FETCH_FAILED', message: expect.stringContaining('本地') });
   });
 });

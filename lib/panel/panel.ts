@@ -352,6 +352,10 @@ export class SummaryPanel {
       hint.textContent = t('progAsrChunk', [String(info.i), String(info.n)]);
       return;
     }
+    if (info.stage === 'asr_model') {
+      hint.textContent = t('progAsrModel') + (info.delta ? ` ${info.delta}` : '');
+      return;
+    }
     if (info.stage === 'asr') {
       hint.textContent = t(info.i === 2 ? 'progAsrTrans' : 'progAsrDown');
       return;

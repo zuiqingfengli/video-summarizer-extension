@@ -89,10 +89,14 @@ export class GeminiNanoProvider implements LLMProvider {
 let creating: Promise<void> | null = null; // 并发调用去重，避免重复 createDocument 报错
 
 export interface OffscreenSenderOptions {
+  /** offscreen 侧监听器的 target 过滤值；默认 'nano-offscreen'（本地 ASR 用 'asr-offscreen'） */
+  target?: string;
   /** 连接类错误（offscreen 监听器尚未就绪）的重试间隔 ms；默认 [50, 100, 200]，即最多重试 3 次 */
   retryDelays?: number[];
   /** 单次消息超时 ms；Nano 端侧推理 + 模型下载较慢，默认 180_000 */
   timeoutMs?: number;
+  /** 超时抛出的错误；默认 Nano 文案，ASR 调用方传自己的 */
+  timeoutError?: () => Error;
   /** 关闭 offscreen document（默认 chrome.offscreen.closeDocument）；超时复位 / 探测清理用 */
   closeDocument?: () => Promise<void>;
   /** 底层消息发送（默认 browser.runtime.sendMessage）；测试注入用 */
@@ -142,7 +146,7 @@ export function createOffscreenSender(opts: OffscreenSenderOptions = {}): Offscr
         // 若文档确实不存在，sendMessage 会自行报错并由调用方归类。
       }
     }
-    return await sendMessage({ target: 'nano-offscreen', kind, prompt });
+    return await sendMessage({ target: opts.target ?? 'nano-offscreen', kind, prompt });
   };
 
   // 单次发送 + 超时兜底：offscreen 内 session.prompt() / LM.create() 可能挂死
@@ -165,7 +169,7 @@ export function createOffscreenSender(opts: OffscreenSenderOptions = {}): Offscr
         if (e === TIMEOUT) {
           // 超时的文档可能已卡死，best-effort 关闭复位（下次调用按需重建）
           try { await closeDocument(); } catch { /* 复位失败不影响超时错误抛出 */ }
-          throw new VideoSummaryError('LLM_FAILED', 'Nano 调用超时');
+          throw opts.timeoutError?.() ?? new VideoSummaryError('LLM_FAILED', 'Nano 调用超时');
         }
         if (!isConnectionError(e) || attempt >= retryDelays.length) throw e;
         await sleep(retryDelays[attempt]);

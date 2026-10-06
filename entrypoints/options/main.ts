@@ -34,9 +34,12 @@ async function load() {
   ($('autoSum') as unknown as HTMLInputElement).checked = s.autoSummarize;
   ($('customPrompt') as unknown as HTMLTextAreaElement).value = s.customPrompt;
   ($('asrEnable') as unknown as HTMLInputElement).checked = s.asrEnabled;
+  ($('asrMode') as unknown as HTMLSelectElement).value = s.asrMode;
+  ($('asrLocalModel') as unknown as HTMLSelectElement).value = s.asrLocalModel;
   $('asrEndpoint').value = s.asrEndpoint;
   $('asrApiKey').value = s.asrApiKey;
   $('asrModel').value = s.asrModel;
+  syncAsrMode();
   const preset = $('preset') as unknown as HTMLSelectElement;
   preset.value = [...preset.options].some(o => o.value === s.endpoint) ? s.endpoint : '';
   const asrPreset = $('asrPreset') as unknown as HTMLSelectElement;
@@ -54,6 +57,14 @@ $('asrPreset').addEventListener('change', () => {
   const p = ASR_PRESETS[($('asrPreset') as unknown as HTMLSelectElement).value];
   if (p) { $('asrEndpoint').value = p.endpoint; $('asrModel').value = p.model; }
 });
+// local 模式下 API 三件套无意义——整行显隐切换比禁用更直观
+const ASR_API_ROWS = ['asrPreset', 'asrEndpoint', 'asrApiKey', 'asrModel'].map(id => $(id).closest('label')!);
+function syncAsrMode() {
+  const local = ($('asrMode') as unknown as HTMLSelectElement).value === 'local';
+  ASR_API_ROWS.forEach(el => { el.style.display = local ? 'none' : ''; });
+  ($('asrLocalRow') as HTMLElement).style.display = local ? '' : 'none';
+}
+$('asrMode').addEventListener('change', syncAsrMode);
 
 $('save').addEventListener('click', async () => {
   const btn = $('save') as unknown as HTMLButtonElement;
@@ -67,6 +78,8 @@ $('save').addEventListener('click', async () => {
     autoSummarize: ($('autoSum') as unknown as HTMLInputElement).checked,
     customPrompt: ($('customPrompt') as unknown as HTMLTextAreaElement).value.trim(),
     asrEnabled: ($('asrEnable') as unknown as HTMLInputElement).checked,
+    asrMode: ($('asrMode') as unknown as HTMLSelectElement).value === 'local' ? 'local' : 'api',
+    asrLocalModel: ($('asrLocalModel') as unknown as HTMLSelectElement).value,
     asrEndpoint: $('asrEndpoint').value.trim(),
     asrApiKey: $('asrApiKey').value.trim(),
     asrModel: $('asrModel').value.trim(),

@@ -5,6 +5,8 @@
   "type": "module",
   "scripts": {
     "dev": "wxt",
+    "predev": "node scripts/copy-ort.mjs",
+    "prebuild": "node scripts/copy-ort.mjs",
     "build": "wxt build",
     "zip": "wxt zip",
     "test": "vitest run",
@@ -16,5 +18,8 @@
     "typescript": "^5.6.0",
     "vitest": "^2.1.0",
     "wxt": "^0.19.0"
+  },
+  "dependencies": {
+    "@huggingface/transformers": "^3.8.1"
   }
 }

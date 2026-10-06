@@ -68,6 +68,17 @@ button.ghost:hover{background:var(--hover);opacity:1}
 </fieldset>
 <fieldset><legend data-i18n="optAsr"></legend>
 <label><input type="checkbox" id="asrEnable"> <span data-i18n="labelAsrEnable"></span></label>
+<label><span data-i18n="labelAsrMode"></span>
+<select id="asrMode">
+<option value="api" data-i18n="asrModeApi"></option>
+<option value="local" data-i18n="asrModeLocal"></option>
+</select></label>
+<label id="asrLocalRow"><span data-i18n="labelAsrLocalModel"></span>
+<select id="asrLocalModel">
+<option value="whisper-tiny">whisper-tiny (~40MB, fastest)</option>
+<option value="whisper-base">whisper-base (~150MB)</option>
+<option value="whisper-small">whisper-small (~480MB, best)</option>
+</select><span class="hint" data-i18n="hintAsrLocal"></span></label>
 <label><span data-i18n="labelAsrPreset"></span>
 <select id="asrPreset">
 <option value="" data-i18n="presetCustom"></option>

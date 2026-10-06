@@ -5,3 +5,6 @@ node_modules
 *.zip
 .env*
 stats.html
+
+# 本地 ASR 的 ONNX Runtime 运行资产——构建前由 scripts/copy-ort.mjs 生成
+public/ort/

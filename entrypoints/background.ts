@@ -3,12 +3,21 @@ import { browser } from 'wxt/browser';
 import { handleAsk, handleExport, handleGetQaHistory, handleGetTranscript, handleMindmap, handleShare, handleSummarize, type AskRequest, type ExportRequest, type MindmapRequest, type ShareRequest, type SummarizeRequest } from '../lib/summarize-service';
 import { getSettings, saveSettings } from '../lib/settings';
 import { createProgressSender } from '../lib/progress';
+import { transcribeLocalChunk } from '../lib/asr/local';
 
 export default defineBackground(() => {
   browser.runtime.onMessage.addListener((msg: any, _sender, sendResponse) => {
     // 交给 offscreen 文档处理：不同步返回 true、也不响应——避免抢占响应通道。
     // polyfill 类型要求监听器一致返回 true，这里实际想返回 undefined，故用 never 收窄。
-    if (msg?.target === 'nano-offscreen') return undefined as never;
+    if (msg?.target === 'nano-offscreen' || msg?.target === 'asr-offscreen') return undefined as never;
+    // 本地 ASR 模型下载/识别进度：offscreen → 本监听器 → 转发发起标签页的面板
+    if (msg?.type === 'ASR_PROGRESS') {
+      if (typeof msg.tabId === 'number') {
+        browser.tabs.sendMessage(msg.tabId, { type: 'PROGRESS', ...msg.info }).catch(() => {});
+      }
+      sendResponse({ ok: true });
+      return true;
+    }
     // ASR 音频走页面上下文下载（Referer=视频页 URL，bilivideo 防盗链放行）；
     // Range 分片拼装——单条消息回不了整段音频
     const tabId = _sender.tab?.id;
@@ -35,7 +44,10 @@ export default defineBackground(() => {
       if (!parts.length) throw new Error('页面下载为空');
       return new Blob(parts);
     };
-    const deps = { fetchAudio };
+    // 本地 ASR 转写：tabId 绑进闭包供 offscreen 进度回传定位面板
+    const localAsr = tabId === undefined ? undefined
+      : (audio: Blob, model: string) => transcribeLocalChunk(audio, model, tabId);
+    const deps = { fetchAudio, localAsr };
     (async () => {
       try {
         switch (msg?.type) {

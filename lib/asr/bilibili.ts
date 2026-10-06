@@ -230,6 +230,9 @@ export async function transcribeWhisper(
   return { segments, language: typeof j?.language === 'string' ? j.language : undefined };
 }
 
+// 单片转写器签名：Whisper 兼容端点 / 本地 offscreen 两种实现共用同一片循环
+export type ChunkTranscriber = (audio: Blob) => Promise<{ segments: TranscriptSegment[]; language?: string }>;
+
 // 顶层入口：view API 权威解析 cid（不信任入参——字幕路径的 cid 可能属于别的视频）→
 // 多 P 时按页面标题校验分 P 归属 → B站音频 →（超限按 fMP4 边界分片）→ Whisper 逐片转写合并
 export async function transcribeBilibiliAudio(
@@ -237,6 +240,7 @@ export async function transcribeBilibiliAudio(
   settings: Pick<Settings, 'asrEndpoint' | 'asrApiKey' | 'asrModel'>,
   fetcher: typeof fetch = fetch, progress?: ProgressReporter,
   expectedTitle?: string, pageFetch?: (url: string) => Promise<Blob>,
+  transcribe: ChunkTranscriber = a => transcribeWhisper(a, settings, fetcher),
 ): Promise<TranscriptResult> {
   // 必须自己解析：调用方手里的 cid 可能已在 subtitles 归属校验中被判为脏值；
   // 标题校验分P——p 取错时 pages[p-1] 是别的分P，会拉到错视频的音频
@@ -253,7 +257,7 @@ export async function transcribeBilibiliAudio(
       ? { stage: 'asr_chunk', i: k + 1, n: chunks.length }
       : { stage: 'asr', i: 2, n: 2 });
     try {
-      const r = await transcribeWhisper(chunks[k].blob, settings, fetcher);
+      const r = await transcribe(chunks[k].blob);
       language ||= r.language;
       for (const s of r.segments) segments.push({ ...s, start: s.start + chunks[k].offsetSec });
     } catch (e) {

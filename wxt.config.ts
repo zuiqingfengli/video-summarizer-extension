@@ -10,6 +10,11 @@ export default defineConfig({
     name: '__MSG_extName__',
     description: '__MSG_extDesc__',
     permissions: ['storage', 'offscreen'],
+    // 本地 ASR（transformers.js/ONNX Runtime）要在 offscreen 页面实例化 WASM，
+    // MV3 默认 CSP 不带 wasm-unsafe-eval 会拒
+    content_security_policy: {
+      extension_pages: "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'",
+    },
     host_permissions: [
       '*://*.youtube.com/*',
       '*://*.bilibili.com/*',
