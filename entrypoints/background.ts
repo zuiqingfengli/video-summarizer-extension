@@ -49,9 +49,11 @@ export default defineBackground(() => {
       if (!parts.length) throw new Error('页面下载为空');
       return new Blob(parts);
     };
-    // 本地 ASR 转写：tabId 绑进闭包供 offscreen 进度回传定位面板
+    // 本地 ASR 转写：tabId 绑进闭包供 offscreen 进度回传定位面板；
+    // B站内容按中文约束解码器语种——噪声输入下抑制英文单词幻觉
     const localAsr = tabId === undefined ? undefined
-      : (audio: Blob, model: string, device?: string) => transcribeLocalChunk(audio, model, tabId, device);
+      : (audio: Blob, model: string, device?: string) =>
+        transcribeLocalChunk(audio, model, tabId, device, msg?.source === 'bilibili' ? 'zh' : undefined);
     const deps = { fetchAudio, localAsr };
     (async () => {
       try {

@@ -191,6 +191,16 @@ function tableFrames(u8: Uint8Array, dv: DataView, stbl: Box): Uint8Array[] {
   return frames;
 }
 
+/** 嗅探是否 MP4 族容器（ftyp/moov 开头）——决定解码策略：MP4 族只信拆帧重封装 */
+export function isMp4Family(u8: Uint8Array): boolean {
+  if (u8.byteLength < 8) return false;
+  const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
+  for (const b of boxes(u8, dv, 0, u8.byteLength)) {
+    return b.type === 'ftyp' || b.type === 'moov' || b.type === 'moof';
+  }
+  return false;
+}
+
 /** MP4/fMP4 字节 → ADTS AAC 流（可直接喂 decodeAudioData）。名字留 fmp4 是历史遗留——两种容器都认 */
 export function fmp4ToAdts(u8: Uint8Array): Uint8Array {
   const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
@@ -208,6 +218,11 @@ export function fmp4ToAdts(u8: Uint8Array): Uint8Array {
     throw new Fmp4Error(`不是 MP4 音频：顶层盒=${tops.map(b => b.type).join(',') || '无法解析'}${ascii}`);
   }
   const info = audioTrack(u8, dv, moov); // 非 AAC 编码在此抛诊断性错误
+  // ADTS 只表达 AAC-LC/Main/SSR/LTP；HE-AAC(5)/HE-AACv2(29) 带 SBR，
+  // 当 LC 重封装会解码成垃圾 PCM——宁可明确报错走云端 ASR
+  if (info.objType !== 2 && info.objType !== 1) {
+    throw new Fmp4Error(`AAC profile ${info.objType}（非 AAC-LC）不支持本地重封装，请改用云端 ASR`);
+  }
   const frames = moofs.length
     ? fragmentFrames(u8, dv, moofs, mdats, info.trackId)
     : tableFrames(u8, dv, info.stbl);

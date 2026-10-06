@@ -1,6 +1,6 @@
 import { browser } from 'wxt/browser';
 import { env, pipeline } from '@huggingface/transformers';
-import { fmp4ToAdts } from '../../lib/asr/fmp4';
+import { fmp4ToAdts, isMp4Family } from '../../lib/asr/fmp4';
 
 // —— 本地 ASR：transformers.js 在 offscreen 文档里跑 Whisper ——
 // 设备：优先 WebGPU（走显卡），无 WebGPU 回退 WASM CPU。
@@ -127,18 +127,48 @@ async function decodeToPcm(bytes: Uint8Array): Promise<Float32Array> {
   if (!AC) throw new Error('AudioContext 不可用');
   const ctx = new AC({ sampleRate: 16000 });
   const slice = (u8: Uint8Array) => u8.buffer.slice(u8.byteOffset, u8.byteOffset + u8.byteLength) as ArrayBuffer;
+  const rms = (d: Float32Array) => {
+    let s = 0;
+    for (let i = 0; i < d.length; i++) s += d[i] * d[i];
+    return Math.sqrt(s / Math.max(d.length, 1));
+  };
   try {
     const raw = await maybeGunzip(bytes);
     let buf: any;
-    try {
-      buf = await ctx.decodeAudioData(slice(raw));
-    } catch {
-      buf = await ctx.decodeAudioData(slice(fmp4ToAdts(raw)));
+    // MP4 族优先走拆帧重封装：decodeAudioData 对 fMP4 会「假成功」——空采样表
+    // 被解析后返回静音/噪声 PCM 而不抛错，Whisper 听噪声只剩幻觉（单词循环）。
+    // 重封装失败才回退直解（非 MP4 容器如 WAV/MP3 由此进入）；直解也失败时报
+    // 重封装的诊断错误（含编码/盒结构信息），比解码器的笼统报错有用。
+    let repackErr: unknown = null;
+    if (isMp4Family(raw)) {
+      try {
+        buf = await ctx.decodeAudioData(slice(fmp4ToAdts(raw)));
+      } catch (e) {
+        repackErr = e;
+      }
     }
-    const data = buf.getChannelData(0);
+    if (!buf) {
+      try {
+        buf = await ctx.decodeAudioData(slice(raw));
+      } catch (e) {
+        throw repackErr ?? e;
+      }
+    }
+    let data = buf.getChannelData(0);
     if (buf.numberOfChannels > 1) {
       const d2 = buf.getChannelData(1);
-      for (let i = 0; i < data.length; i++) data[i] = (data[i] + d2[i]) / 2;
+      const mono = Float32Array.from(data);
+      for (let i = 0; i < mono.length; i++) mono[i] = (mono[i] + d2[i]) / 2;
+      // 反相双声道混合会抵消成近静音——检出后退回单声道，别让幻觉吃掉
+      data = rms(mono) < 0.001 && rms(data) > 0.01 ? data : mono;
+    }
+    // PCM 健全性：太短或近静音说明解码出来的是垃圾——直接报错比让 Whisper
+    // 对噪声幻觉出「million million…」再污染总结强
+    const r = rms(data);
+    if (data.length < 16000 || r < 0.0005) {
+      throw new Error(
+        `解码结果异常：时长 ${(data.length / 16000).toFixed(1)}s，RMS=${r.toFixed(4)}`
+        + '——音频疑似静音/噪声，请改用云端 ASR 或反馈该视频');
     }
     return data;
   } finally {
@@ -146,7 +176,17 @@ async function decodeToPcm(bytes: Uint8Array): Promise<Float32Array> {
   }
 }
 
-async function transcribe(b64: string, model: string, tabId?: number, device?: string) {
+// Whisper 对噪声/静音的经典幻觉：同一单词整段循环（"million million…"）。
+// ≥4 个词且单一词占比 ≥70% 的段判为幻觉丢弃——真字幕不会长这样
+const isHallucinationLoop = (text: string) => {
+  const w = text.toLowerCase().split(/\s+/).filter(Boolean);
+  if (w.length < 4) return false;
+  const freq = new Map<string, number>();
+  for (const x of w) freq.set(x, (freq.get(x) ?? 0) + 1);
+  return Math.max(...freq.values()) / w.length >= 0.7;
+};
+
+async function transcribe(b64: string, model: string, tabId?: number, device?: string, lang?: string) {
   const asr = await getPipeline(model, tabId, device);
   const bytes = Uint8Array.from(atob(b64), c => c.charCodeAt(0));
   const pcm = await decodeToPcm(bytes);
@@ -156,19 +196,31 @@ async function transcribe(b64: string, model: string, tabId?: number, device?: s
     chunk_length_s: 30,
     stride_length_s: 5,
     task: 'transcribe',
+    // 语种提示（B站传 zh）：噪声输入下约束解码器语种，抑制英文单词幻觉
+    ...(lang ? { language: lang } : {}),
   });
   const chunks: any[] = Array.isArray(out?.chunks) ? out.chunks : [];
+  let raw = 0;
   const segments = chunks
     .map(c => {
       const s = Number(c?.timestamp?.[0]) || 0;
       const e = Number(c?.timestamp?.[1]) || s;
       return { start: s, duration: Math.max(0, e - s), text: String(c?.text ?? '').trim() };
     })
-    .filter(s => s.text);
-  if (!segments.length && typeof out?.text === 'string' && out.text.trim()) {
+    .filter(s => {
+      if (!s.text) return false;
+      raw++;
+      return !isHallucinationLoop(s.text);
+    });
+  if (!segments.length && typeof out?.text === 'string' && out.text.trim()
+    && !isHallucinationLoop(out.text.trim())) {
     segments.push({ start: 0, duration: 0, text: out.text.trim() });
   }
-  if (!segments.length) throw new Error('本地语音识别结果为空');
+  if (!segments.length) {
+    throw new Error(raw
+      ? '识别结果疑似噪声幻觉（音频可能为静音或解码异常），请改用云端 ASR'
+      : '本地语音识别结果为空');
+  }
   return { ok: true as const, segments, device: lastDevice };
 }
 
@@ -198,7 +250,7 @@ browser.runtime.onMessage.addListener((msg: any, _sender, sendResponse) => {
       startHeartbeat();
       if (msg.kind === 'transcribe') {
         if (!p.b64) return sendResponse({ ok: false, error: '音频数据为空（消息载荷缺失）' });
-        const r = await transcribe(String(p.b64), String(p.model ?? ''), p.tabId, p.device);
+        const r = await transcribe(String(p.b64), String(p.model ?? ''), p.tabId, p.device, p.lang);
         return sendResponse(r);
       }
       if (msg.kind === 'preload') {

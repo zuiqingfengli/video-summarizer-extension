@@ -20,27 +20,27 @@ describe('transcribeLocalChunk', () => {
         ],
       };
     });
-    const r = await transcribeLocalChunk(new Blob([new Uint8Array([1, 2, 3, 4])]), 'whisper-base', 7, 'webgpu', send);
-    expect(send).toHaveBeenCalledWith('transcribe', expect.anything());
+    const r = await transcribeLocalChunk(new Blob([new Uint8Array([1, 2, 3, 4])]), 'whisper-base', 7, 'webgpu', 'zh', send);
+    expect(send).toHaveBeenCalledWith('transcribe', expect.objectContaining({ lang: 'zh' }));
     expect(r.segments).toEqual([{ start: 1.5, duration: 2, text: '你好' }]);
     expect(r.language).toBe('zh');
   });
 
   it('offscreen 返回 ok:false → FETCH_FAILED 带错误文本', async () => {
     const send = vi.fn(async () => ({ ok: false, error: '模型下载失败' }));
-    await expect(transcribeLocalChunk(new Blob(['x']), 'whisper-base', 1, undefined, send))
+    await expect(transcribeLocalChunk(new Blob(['x']), 'whisper-base', 1, undefined, undefined, send))
       .rejects.toMatchObject({ code: 'FETCH_FAILED', message: expect.stringContaining('模型下载失败') });
   });
 
   it('send 裸拒绝（offscreen 通道死亡）→ 包装为带前缀的 FETCH_FAILED', async () => {
     const send = vi.fn(async () => { throw new Error('message channel closed'); });
-    await expect(transcribeLocalChunk(new Blob(['x']), 'whisper-base', 1, undefined, send))
+    await expect(transcribeLocalChunk(new Blob(['x']), 'whisper-base', 1, undefined, undefined, send))
       .rejects.toMatchObject({ code: 'FETCH_FAILED', message: expect.stringContaining('本地语音识别失败') });
   });
 
   it('ok:true 但 segments 为空 → NO_CAPTIONS', async () => {
     const send = vi.fn(async () => ({ ok: true, segments: [] }));
-    await expect(transcribeLocalChunk(new Blob(['x']), 'whisper-base', 1, undefined, send))
+    await expect(transcribeLocalChunk(new Blob(['x']), 'whisper-base', 1, undefined, undefined, send))
       .rejects.toMatchObject({ code: 'NO_CAPTIONS' });
   });
 });
