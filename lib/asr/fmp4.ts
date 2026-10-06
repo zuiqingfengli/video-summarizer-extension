@@ -199,10 +199,12 @@ export function fmp4ToAdts(u8: Uint8Array): Uint8Array {
   const moofs = tops.filter(b => b.type === 'moof');
   const mdats = tops.filter(b => b.type === 'mdat');
   if (!moov) {
-    // 诊断优先：顶层盒类型 + 头部可打印文本（CDN 返的 HTML/JSON 错误页一眼现形）
+    // 诊断优先：顶层盒类型 + 头部嗅探——ASCII 文本=HTML/JSON 错误页；
+    // 不可打印就给 hex 头（1f8b=gzip、fff1=ADTS、47=MPEG-TS 一眼可辨）
     const head = u8.subarray(0, Math.min(32, u8.byteLength));
     const ascii = head.length && [...head].every(b => b >= 0x20 && b < 0x7f)
-      ? `；头部疑似文本「${String.fromCharCode(...head.subarray(0, 24))}」` : '';
+      ? `；头部疑似文本「${String.fromCharCode(...head.subarray(0, 24))}」`
+      : `；head=${[...head.subarray(0, 12)].map(b => b.toString(16).padStart(2, '0')).join(' ')}`;
     throw new Fmp4Error(`不是 MP4 音频：顶层盒=${tops.map(b => b.type).join(',') || '无法解析'}${ascii}`);
   }
   const info = audioTrack(u8, dv, moov); // 非 AAC 编码在此抛诊断性错误

@@ -109,17 +109,31 @@ function getPipeline(model: string, tabId?: number, devicePref?: string): Promis
 // m4a → 16kHz 单声道 Float32Array：AudioContext({sampleRate}) 的 decodeAudioData
 // 会顺带重采样。fMP4 在部分 Chromium 内核（Chrome/Edge）直解不稳——moov 空采样表
 // 常被拒；失败时拆 AAC 帧包 ADTS 头再解（fmp4ToAdts 对不支持编码报诊断性错误）
+// CDN 偶尔对存储的压缩文件不再标 Content-Encoding——原始 gzip 直发。
+// 1f 8b 魔数识别后解压重试（DecompressionStream 内置，零成本）
+async function maybeGunzip(bytes: Uint8Array): Promise<Uint8Array> {
+  if (bytes.length < 2 || bytes[0] !== 0x1f || bytes[1] !== 0x8b) return bytes;
+  try {
+    const stream = new Blob([bytes as unknown as BlobPart]).stream()
+      .pipeThrough(new (globalThis as any).DecompressionStream('gzip'));
+    return new Uint8Array(await new Response(stream).arrayBuffer());
+  } catch {
+    return bytes; // 解压失败按原始内容继续——诊断留给下游
+  }
+}
+
 async function decodeToPcm(bytes: Uint8Array): Promise<Float32Array> {
   const AC = (globalThis as any).AudioContext;
   if (!AC) throw new Error('AudioContext 不可用');
   const ctx = new AC({ sampleRate: 16000 });
   const slice = (u8: Uint8Array) => u8.buffer.slice(u8.byteOffset, u8.byteOffset + u8.byteLength) as ArrayBuffer;
   try {
+    const raw = await maybeGunzip(bytes);
     let buf: any;
     try {
-      buf = await ctx.decodeAudioData(slice(bytes));
+      buf = await ctx.decodeAudioData(slice(raw));
     } catch {
-      buf = await ctx.decodeAudioData(slice(fmp4ToAdts(bytes)));
+      buf = await ctx.decodeAudioData(slice(fmp4ToAdts(raw)));
     }
     const data = buf.getChannelData(0);
     if (buf.numberOfChannels > 1) {
