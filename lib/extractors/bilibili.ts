@@ -1,5 +1,5 @@
 import { TranscriptResult, TranscriptSegment, VideoSummaryError } from '../types';
-import { fetchWbiPlayerData } from './bilibili-wbi';
+import { fetchWbiConclusion, fetchWbiPlayerData } from './bilibili-wbi';
 
 export function extractBvid(url: string): string | null {
   return url.match(/bilibili\.com\/video\/(BV[\w]+)/)?.[1] ?? null;
@@ -24,6 +24,7 @@ export interface BilibiliPage {
   cid: number; p: number; pageCount: number;
   partTitle?: string;   // pages[].part：分P自己的标题
   videoTitle?: string;  // data.title：整稿标题
+  upMid?: number;       // data.owner.mid：conclusion 接口要用
 }
 
 const normTitle = (s?: string) =>
@@ -91,6 +92,7 @@ export async function resolveBilibiliPage(
     cid: Number(pg.cid), p: pick + 1, pageCount: pages.length,
     partTitle: typeof pg?.part === 'string' ? pg.part : undefined,
     videoTitle: typeof data?.title === 'string' ? data.title : undefined,
+    upMid: Number(data?.owner?.mid) || undefined,
   };
 }
 
@@ -145,6 +147,27 @@ export async function fetchBilibiliTranscript(
     const wbiSubs: any[] = Array.isArray(wbiData?.subtitle?.subtitles) ? wbiData.subtitle.subtitles : [];
     const wbiSubUrl = String(wbiSubs[0]?.subtitle_url ?? '');
     if (!wbiSubs.length || !wbiSubUrl) {
+      // 官方 AI 产物兜底：conclusion 接口可能带 B站官方 ASR 字幕（subtitle[].part_subtitle
+      // 含逐段时间戳）——命中直接当字幕用，免音频下载/免 ASR key/免配额。
+      // up_mid 从 view API 取（已缓存，canonicalize 时查过同一 bvid）
+      const view = await fetchViewData(bvid, fetcher).catch(() => null);
+      const upMid = Number(view?.owner?.mid) || undefined;
+      const concl = await fetchWbiConclusion(bvid, cid, upMid, fetcher);
+      const aiParts: any[] = Array.isArray(concl?.subtitle?.[0]?.part_subtitle)
+        ? concl.subtitle[0].part_subtitle : [];
+      const aiSegments = aiParts
+        .map((s: any) => ({
+          start: Number(s?.start_timestamp) || 0,
+          duration: Math.max(0, (Number(s?.end_timestamp) || 0) - (Number(s?.start_timestamp) || 0)),
+          text: String(s?.content ?? '').trim(),
+        }))
+        .filter((s: TranscriptSegment) => s.text);
+      if (aiSegments.length) {
+        return {
+          videoId: bvid, title: data?.title ?? '',
+          trackKind: 'auto', language: 'zh', segments: aiSegments, resolvedCid: cid,
+        };
+      }
       throw new VideoSummaryError('NO_CAPTIONS', '该视频暂无字幕，暂不支持');
     }
     data = wbiData;

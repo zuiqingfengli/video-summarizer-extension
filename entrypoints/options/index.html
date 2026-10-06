@@ -68,7 +68,14 @@ button.ghost:hover{background:var(--hover);opacity:1}
 </fieldset>
 <fieldset><legend data-i18n="optAsr"></legend>
 <label><input type="checkbox" id="asrEnable"> <span data-i18n="labelAsrEnable"></span></label>
-<label><span data-i18n="labelAsrEndpoint"></span> <input id="asrEndpoint" type="text" placeholder="https://api.groq.com/openai/v1"></label>
+<label><span data-i18n="labelAsrPreset"></span>
+<select id="asrPreset">
+<option value="" data-i18n="presetCustom"></option>
+<option value="sf">SiliconFlow</option>
+<option value="groq">Groq</option>
+<option value="openai">OpenAI</option>
+</select></label>
+<label><span data-i18n="labelAsrEndpoint"></span> <input id="asrEndpoint" type="text" placeholder="https://api.siliconflow.cn/v1"></label>
 <label><span data-i18n="labelAsrApiKey"></span> <input id="asrApiKey" type="password" placeholder="gsk_..."></label>
 <label><span data-i18n="labelAsrModel"></span> <input id="asrModel" type="text" placeholder="whisper-large-v3-turbo"></label>
 <p class="hint" data-i18n="hintAsr"></p>

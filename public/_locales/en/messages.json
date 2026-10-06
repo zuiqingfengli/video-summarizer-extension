@@ -86,8 +86,9 @@
   "hintCustomPrompt": { "message": "Appended to the summary prompt, e.g. “focus on technical details”, “be more concise”" },
   "optAsr": { "message": "No-captions fallback (Whisper ASR)" },
   "labelAsrEnable": { "message": "Transcribe audio when a video has no captions (Bilibili only)" },
+  "labelAsrPreset": { "message": "ASR provider" },
   "labelAsrEndpoint": { "message": "ASR Endpoint" },
   "labelAsrApiKey": { "message": "ASR API Key" },
   "labelAsrModel": { "message": "ASR model" },
-  "hintAsr": { "message": "Groq recommended: free key at console.groq.com; only used when no captions" }
+  "hintAsr": { "message": "Groq is free but blocks some regions (403 Forbidden). SiliconFlow works without a proxy in CN and has strong Chinese ASR. Only used when a video has no captions" }
 }

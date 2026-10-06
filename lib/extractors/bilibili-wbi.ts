@@ -141,6 +141,34 @@ export async function fetchWbiPlayerData(
 }
 
 /**
+ * B站官方"AI视频总结"接口：model_result 里可能带官方 AI 识别的字幕
+ * （subtitle[].part_subtitle，含逐段时间戳）——无字幕视频的零成本兜底：
+ * 免音频下载、免 ASR key、免配额。需要登录 cookie 与 WBI 签名；
+ * 覆盖不全（官方只为部分视频生成），失败/无产物返回 null。
+ */
+export async function fetchWbiConclusion(
+  bvid: string, cid: number, upMid: number | undefined, fetcher: typeof fetch = fetch,
+): Promise<any | null> {
+  try {
+    const key = await getWbiMixinKey(fetcher);
+    if (!key) return null;
+    const params: Record<string, string | number> = { bvid, cid, wts: Math.floor(Date.now() / 1000) };
+    if (upMid) params.up_mid = upMid;
+    const { query, wRid } = signWbiParams(params, key);
+    const res = await fetcher(
+      `https://api.bilibili.com/x/web-interface/view/conclusion/get?${query}&w_rid=${wRid}`,
+      { credentials: 'include' },
+    );
+    if (!res.ok) return null;
+    const j: any = await res.json();
+    if (j?.code !== 0) return null;
+    return j?.data?.model_result ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * WBI 签名版 playurl：个别视频普通 playurl 不返回 DASH 音频，
  * 走 x/player/wbi/playurl 才能拿到。失败返回 null 由调用方处理。
  */

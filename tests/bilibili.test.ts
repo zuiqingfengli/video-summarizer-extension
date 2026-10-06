@@ -122,9 +122,75 @@ describe('fetchBilibiliTranscript', () => {
     const v2 = { code: 0, data: { subtitle: { subtitles: [] } } };
     const fetcher = vi.fn(async (url: string) => {
       if (url.includes('/x/player/v2')) return { ok: true, json: async () => v2 };
-      return { ok: false, status: 500 }; // nav / wbi 都失败
+      return { ok: false, status: 500 }; // nav / wbi / view / conclusion 都失败
     });
     await expectErr(fetchBilibiliTranscript('BV1', 1, fetcher as any), 'NO_CAPTIONS');
+  });
+
+  it('v2+wbi 都无字幕 → conclusion 官方AI字幕命中 → 当字幕用', async () => {
+    const v2 = { code: 0, data: { title: 'T', subtitle: { subtitles: [] } } };
+    const nav = {
+      code: 0,
+      data: {
+        wbi_img: {
+          img_url: 'https://i0.hdslb.com/bfs/wbi/7cd084941338484aae1ad9425b84077c.png',
+          sub_url: 'https://i0.hdslb.com/bfs/wbi/4932caff0ff746eab6f01bf08b70ac45.png',
+        },
+      },
+    };
+    const view = { code: 0, data: { owner: { mid: 297242063 }, pages: [{ cid: 7 }] } };
+    const concl = {
+      code: 0,
+      data: {
+        model_result: {
+          result_type: 2, summary: '官方摘要',
+          subtitle: [{ part_subtitle: [
+            { content: '第一句', start_timestamp: 0, end_timestamp: 5 },
+            { content: '第二句', start_timestamp: 5.5, end_timestamp: 12 },
+          ] }],
+        },
+      },
+    };
+    const fetcher = vi.fn(async (url: string) => {
+      if (url.includes('/x/player/v2')) return { ok: true, json: async () => v2 };
+      if (url.includes('/web-interface/nav')) return { ok: true, json: async () => nav };
+      if (url.includes('/x/player/wbi/v2')) return { ok: true, json: async () => ({ code: 0, data: { subtitle: { subtitles: [] } } }) };
+      if (url.includes('/web-interface/view?')) return { ok: true, json: async () => view };
+      if (url.includes('conclusion/get')) return { ok: true, json: async () => concl };
+      throw new Error(`unexpected url: ${url}`);
+    });
+    const t = await fetchBilibiliTranscript('BV1', 7, fetcher as any);
+    expect(t.segments).toHaveLength(2);
+    expect(t.segments[0]).toMatchObject({ start: 0, duration: 5, text: '第一句' });
+    expect(t.segments[1]).toMatchObject({ start: 5.5, duration: 6.5, text: '第二句' });
+    expect(t.trackKind).toBe('auto');
+    expect(t.resolvedCid).toBe(7);
+    // conclusion 请求带 WBI 签名与 up_mid
+    const conclUrl = String(fetcher.mock.calls.find(c => String(c[0]).includes('conclusion'))![0]);
+    expect(conclUrl).toContain('up_mid=297242063');
+    expect(conclUrl).toMatch(/w_rid=[0-9a-f]{32}/);
+  });
+
+  it('conclusion 无 AI 字幕字段 → 仍抛 NO_CAPTIONS 走 ASR', async () => {
+    const nav = {
+      code: 0,
+      data: {
+        wbi_img: {
+          img_url: 'https://i0.hdslb.com/bfs/wbi/7cd084941338484aae1ad9425b84077c.png',
+          sub_url: 'https://i0.hdslb.com/bfs/wbi/4932caff0ff746eab6f01bf08b70ac45.png',
+        },
+      },
+    };
+    const fetcher = vi.fn(async (url: string) => {
+      if (url.includes('/x/player/v2')) return { ok: true, json: async () => ({ code: 0, data: { subtitle: { subtitles: [] } } }) };
+      if (url.includes('/web-interface/nav')) return { ok: true, json: async () => nav };
+      if (url.includes('/x/player/wbi/v2')) return { ok: true, json: async () => ({ code: 0, data: { subtitle: { subtitles: [] } } }) };
+      if (url.includes('/web-interface/view?')) return { ok: true, json: async () => ({ code: 0, data: { owner: { mid: 1 }, pages: [{ cid: 7 }] } }) };
+      // 有官方摘要但无 subtitle 字段——不能当字幕，照旧抛 NO_CAPTIONS
+      if (url.includes('conclusion/get')) return { ok: true, json: async () => ({ code: 0, data: { model_result: { result_type: 1, summary: 'S' } } }) };
+      throw new Error(`unexpected url: ${url}`);
+    });
+    await expectErr(fetchBilibiliTranscript('BV1', 7, fetcher as any), 'NO_CAPTIONS');
   });
 
   it('code -101 → NEED_LOGIN', async () => {

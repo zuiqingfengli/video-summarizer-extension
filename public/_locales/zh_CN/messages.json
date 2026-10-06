@@ -86,8 +86,9 @@
   "hintCustomPrompt": { "message": "追加在总结指令尾部，如「侧重技术细节」「输出更精简」" },
   "optAsr": { "message": "无字幕兜底（Whisper ASR）" },
   "labelAsrEnable": { "message": "无字幕视频用语音识别生成字幕（仅 B站）" },
+  "labelAsrPreset": { "message": "ASR 服务商" },
   "labelAsrEndpoint": { "message": "ASR Endpoint" },
   "labelAsrApiKey": { "message": "ASR API Key" },
   "labelAsrModel": { "message": "ASR 模型" },
-  "hintAsr": { "message": "推荐 Groq：console.groq.com 注册即得免费 Key；仅无字幕时消耗额度" }
+  "hintAsr": { "message": "国内推荐 SiliconFlow（siliconflow.cn 注册送额度，中文识别强，直连无需代理）；Groq 封锁大陆 IP 需全程代理。仅无字幕时消耗额度" }
 }

@@ -39,9 +39,21 @@ async function load() {
   $('asrModel').value = s.asrModel;
   const preset = $('preset') as unknown as HTMLSelectElement;
   preset.value = [...preset.options].some(o => o.value === s.endpoint) ? s.endpoint : '';
+  const asrPreset = $('asrPreset') as unknown as HTMLSelectElement;
+  asrPreset.value = Object.keys(ASR_PRESETS).find(k => ASR_PRESETS[k].endpoint === s.asrEndpoint) ?? '';
 }
 
 $('preset').addEventListener('change', () => { if ($('preset').value) $('endpoint').value = $('preset').value; });
+// ASR 预设：Groq 对大陆 IP 返回 403（区域封锁）；SiliconFlow 国内直连且中文识别强
+const ASR_PRESETS: Record<string, { endpoint: string; model: string }> = {
+  sf: { endpoint: 'https://api.siliconflow.cn/v1', model: 'FunAudioLLM/SenseVoiceSmall' },
+  groq: { endpoint: 'https://api.groq.com/openai/v1', model: 'whisper-large-v3-turbo' },
+  openai: { endpoint: 'https://api.openai.com/v1', model: 'whisper-1' },
+};
+$('asrPreset').addEventListener('change', () => {
+  const p = ASR_PRESETS[($('asrPreset') as unknown as HTMLSelectElement).value];
+  if (p) { $('asrEndpoint').value = p.endpoint; $('asrModel').value = p.model; }
+});
 
 $('save').addEventListener('click', async () => {
   const btn = $('save') as unknown as HTMLButtonElement;
