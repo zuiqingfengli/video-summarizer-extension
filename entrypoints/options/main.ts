@@ -73,7 +73,10 @@ $('asrMode').addEventListener('change', syncAsrMode);
 // —— 本地 ASR 模型管理 ——
 // transformers.js 把模型文件存进 Cache Storage（'transformers-cache'），
 // 这里直接按 URL 里的模型 id 统计/清理；预下载走 offscreen 的 preload 消息。
-const ASR_MODEL_IDS = ['whisper-tiny', 'whisper-base', 'whisper-small'];
+const ASR_MODEL_IDS = ['whisper-tiny', 'whisper-base', 'whisper-small'] as const;
+const ASR_TIER_KEY: Record<string, string> = {
+  'whisper-tiny': 'asrTierTiny', 'whisper-base': 'asrTierBase', 'whisper-small': 'asrTierSmall',
+};
 const ASR_CACHE = 'transformers-cache';
 let preloadBusy = false;
 
@@ -149,7 +152,7 @@ async function renderAsrModels() {
 
     const name = document.createElement('span');
     name.className = 'mname';
-    name.textContent = id;
+    name.textContent = ASR_TIER_KEY[id] ? `${id} · ${t(ASR_TIER_KEY[id])}` : id;
     row.appendChild(name);
 
     const stat = document.createElement('span');
