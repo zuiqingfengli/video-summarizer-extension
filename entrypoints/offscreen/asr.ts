@@ -179,13 +179,16 @@ browser.runtime.onMessage.addListener((msg: any, _sender, sendResponse) => {
   if (msg?.target !== 'asr-offscreen') return undefined as never;
   (async () => {
     try {
+      // sender 协议：载荷在 prompt 字段里（{target, kind, prompt}）
+      const p = msg.prompt ?? {};
       if (msg.kind === 'transcribe') {
-        const r = await transcribe(String(msg.b64 ?? ''), String(msg.model ?? ''), msg.tabId, msg.device);
+        if (!p.b64) return sendResponse({ ok: false, error: '音频数据为空（消息载荷缺失）' });
+        const r = await transcribe(String(p.b64), String(p.model ?? ''), p.tabId, p.device);
         return sendResponse(r);
       }
       if (msg.kind === 'preload') {
         // 设置页预下载：加载即全量下载+编译；device 回显 GPU/CPU
-        await getPipeline(String(msg.model ?? ''), undefined, msg.device);
+        await getPipeline(String(p.model ?? ''), undefined, p.device);
         return sendResponse({ ok: true, device: lastDevice });
       }
       return sendResponse({ ok: false, error: 'unknown kind' });
