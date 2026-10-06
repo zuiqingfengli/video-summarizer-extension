@@ -26,7 +26,7 @@ export type SummarizeResponse =
   | { ok: false; code: string; message: string };
 
 export interface Deps {
-  fetchTranscript: (req: SummarizeRequest, settings: Settings, progress?: ProgressReporter, fetchAudio?: (url: string) => Promise<Blob>, localAsr?: (audio: Blob, model: string) => Promise<{ segments: TranscriptSegment[]; language?: string }>) => Promise<TranscriptResult>;
+  fetchTranscript: (req: SummarizeRequest, settings: Settings, progress?: ProgressReporter, fetchAudio?: (url: string) => Promise<Blob>, localAsr?: (audio: Blob, model: string, device?: string) => Promise<{ segments: TranscriptSegment[]; language?: string }>) => Promise<TranscriptResult>;
   getSettings: () => Promise<Settings>;
   resolveProvider: typeof resolveProvider;
   storage: Pick<typeof browser.storage.local, 'get' | 'set' | 'remove'>;
@@ -35,7 +35,7 @@ export interface Deps {
   fetchAudio?: (url: string) => Promise<Blob>;
   // 本地 ASR 分片转写（offscreen transformers.js）：background 绑定发起 tabId 供进度转发；
   // 缺失时 local 模式不可用（测试环境默认没有 offscreen）
-  localAsr?: (audio: Blob, model: string) => Promise<{ segments: TranscriptSegment[]; language?: string }>;
+  localAsr?: (audio: Blob, model: string, device?: string) => Promise<{ segments: TranscriptSegment[]; language?: string }>;
   // B站 cid/p 规范化（view API 权威解析 + 分P标题校验）——测试可注入恒等实现隔离网络
   canonicalize: <T extends VideoRef>(req: T) => Promise<T>;
 }
@@ -100,7 +100,7 @@ export const defaultFetchTranscript: Deps['fetchTranscript'] = async (req, setti
     // 注意：cid 可能属于别的视频（字幕路径会内部纠正但抛错时拿不到修正值）——
     // ASR 侧必须自行按 view API 权威解析，不能用这里的入参 cid
     const transcribe = isLocal
-      ? (a: Blob) => localAsr!(a, settings.asrLocalModel)
+      ? (a: Blob) => localAsr!(a, settings.asrLocalModel, settings.asrLocalDevice)
       : undefined;
     const t = await transcribeBilibiliAudio(req.videoId, req.p ?? 1, settings, fetch, progress, req.pageTitle ?? req.title, fetchAudio, transcribe);
     return { ...t, resolvedCid: t.resolvedCid ?? cid };

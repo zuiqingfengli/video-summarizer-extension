@@ -37,6 +37,7 @@ async function load() {
   ($('asrEnable') as unknown as HTMLInputElement).checked = s.asrEnabled;
   ($('asrMode') as unknown as HTMLSelectElement).value = s.asrMode;
   ($('asrLocalModel') as unknown as HTMLSelectElement).value = s.asrLocalModel;
+  ($('asrDevice') as unknown as HTMLSelectElement).value = s.asrLocalDevice;
   $('asrEndpoint').value = s.asrEndpoint;
   $('asrApiKey').value = s.asrApiKey;
   $('asrModel').value = s.asrModel;
@@ -64,6 +65,7 @@ function syncAsrMode() {
   const local = ($('asrMode') as unknown as HTMLSelectElement).value === 'local';
   ASR_API_ROWS.forEach(el => { el.style.display = local ? 'none' : ''; });
   ($('asrLocalRow') as HTMLElement).style.display = local ? '' : 'none';
+  ($('asrDeviceRow') as HTMLElement).style.display = local ? '' : 'none';
   ($('asrModelBox') as HTMLElement).style.display = local ? '' : 'none';
 }
 $('asrMode').addEventListener('change', syncAsrMode);
@@ -122,7 +124,10 @@ async function preloadAsrModel(id: string) {
   let fail = '';
   setModelStat(id, `${t('asrModelLoading')}…`);
   try {
-    const res: any = await preloadSend('preload', { model: id });
+    const res: any = await preloadSend('preload', {
+      model: id,
+      device: ($('asrDevice') as unknown as HTMLSelectElement).value,
+    });
     if (!res?.ok) throw new Error(String(res?.error ?? 'no response'));
     showStatus(t(res.device === 'webgpu' ? 'asrModelReadyGpu' : 'asrModelReadyCpu'));
   } catch (e) {
@@ -204,6 +209,7 @@ $('save').addEventListener('click', async () => {
     asrEnabled: ($('asrEnable') as unknown as HTMLInputElement).checked,
     asrMode: ($('asrMode') as unknown as HTMLSelectElement).value === 'local' ? 'local' : 'api',
     asrLocalModel: ($('asrLocalModel') as unknown as HTMLSelectElement).value,
+    asrLocalDevice: ($('asrDevice') as unknown as HTMLSelectElement).value as Settings['asrLocalDevice'],
     asrEndpoint: $('asrEndpoint').value.trim(),
     asrApiKey: $('asrApiKey').value.trim(),
     asrModel: $('asrModel').value.trim(),

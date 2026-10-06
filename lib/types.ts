@@ -50,6 +50,7 @@ export interface Settings {
   asrApiKey: string;
   asrModel: string;
   asrLocalModel: string;    // 本地识别模型档：whisper-tiny/base/small
+  asrLocalDevice: 'auto' | 'webgpu' | 'wasm'; // auto=有显卡走 WebGPU 否则 CPU
 }
 export interface KVStore {
   get(key: string | string[] | null): Promise<Record<string, any>>;

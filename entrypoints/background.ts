@@ -46,7 +46,7 @@ export default defineBackground(() => {
     };
     // 本地 ASR 转写：tabId 绑进闭包供 offscreen 进度回传定位面板
     const localAsr = tabId === undefined ? undefined
-      : (audio: Blob, model: string) => transcribeLocalChunk(audio, model, tabId);
+      : (audio: Blob, model: string, device?: string) => transcribeLocalChunk(audio, model, tabId, device);
     const deps = { fetchAudio, localAsr };
     (async () => {
       try {

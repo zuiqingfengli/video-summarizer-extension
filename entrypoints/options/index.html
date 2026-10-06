@@ -88,6 +88,12 @@ button.ghost:hover{background:var(--hover);opacity:1}
 <option value="whisper-base">whisper-base (~150MB)</option>
 <option value="whisper-small">whisper-small (~480MB, best)</option>
 </select><span class="hint" data-i18n="hintAsrLocal"></span></label>
+<label id="asrDeviceRow"><span data-i18n="labelAsrDevice"></span>
+<select id="asrDevice">
+<option value="auto" data-i18n="asrDeviceAuto"></option>
+<option value="webgpu" data-i18n="asrDeviceGpu"></option>
+<option value="wasm" data-i18n="asrDeviceCpu"></option>
+</select></label>
 <div id="asrModelBox">
 <div id="asrModels"></div>
 <p class="hint" data-i18n="hintAsrModels"></p>

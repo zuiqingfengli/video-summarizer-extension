@@ -31,10 +31,10 @@ function blobToB64(buf: ArrayBuffer): string {
  * send 注入以便测试——生产路径用懒加载的 offscreen sender。
  */
 export async function transcribeLocalChunk(
-  audio: Blob, model: string, tabId?: number,
+  audio: Blob, model: string, tabId?: number, device?: string,
   send: (kind: string, payload: unknown) => Promise<any> = (k, p) => getSender()(k, p),
 ): Promise<{ segments: TranscriptSegment[]; language?: string }> {
-  const res: any = await send('transcribe', { b64: blobToB64(await audio.arrayBuffer()), model, tabId });
+  const res: any = await send('transcribe', { b64: blobToB64(await audio.arrayBuffer()), model, tabId, device });
   if (!res?.ok) {
     throw new VideoSummaryError('FETCH_FAILED', `本地语音识别失败: ${String(res?.error ?? '无响应').slice(0, 160)}`);
   }
