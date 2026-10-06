@@ -1,5 +1,6 @@
 import { browser } from 'wxt/browser';
 import { env, pipeline } from '@huggingface/transformers';
+import { fmp4ToAdts } from '../../lib/asr/fmp4';
 
 // —— 本地 ASR：transformers.js 在 offscreen 文档里跑 Whisper ——
 // 设备：优先 WebGPU（走显卡），无 WebGPU 回退 WASM CPU。
@@ -106,13 +107,20 @@ function getPipeline(model: string, tabId?: number, devicePref?: string): Promis
 }
 
 // m4a → 16kHz 单声道 Float32Array：AudioContext({sampleRate}) 的 decodeAudioData
-// 会顺带重采样；fMP4/AAC 由 Chrome 内置 ffmpeg 解码
+// 会顺带重采样。fMP4 在部分 Chromium 内核（Chrome/Edge）直解不稳——moov 空采样表
+// 常被拒；失败时拆 AAC 帧包 ADTS 头再解（fmp4ToAdts 对不支持编码报诊断性错误）
 async function decodeToPcm(bytes: Uint8Array): Promise<Float32Array> {
   const AC = (globalThis as any).AudioContext;
   if (!AC) throw new Error('AudioContext 不可用');
   const ctx = new AC({ sampleRate: 16000 });
+  const slice = (u8: Uint8Array) => u8.buffer.slice(u8.byteOffset, u8.byteOffset + u8.byteLength) as ArrayBuffer;
   try {
-    const buf = await ctx.decodeAudioData(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength));
+    let buf: any;
+    try {
+      buf = await ctx.decodeAudioData(slice(bytes));
+    } catch {
+      buf = await ctx.decodeAudioData(slice(fmp4ToAdts(bytes)));
+    }
     const data = buf.getChannelData(0);
     if (buf.numberOfChannels > 1) {
       const d2 = buf.getChannelData(1);
