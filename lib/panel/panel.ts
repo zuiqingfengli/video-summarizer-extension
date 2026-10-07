@@ -30,7 +30,7 @@ const CSS = `
 .vs-tab{flex:1;padding:8px 4px;border:0;background:none;font:inherit;font-size:13px;color:var(--muted);cursor:pointer;border-bottom:2px solid transparent;margin-bottom:-1px;transition:color .15s}
 .vs-tab:hover{color:var(--fg)}
 .vs-tab.active{color:var(--fg);border-bottom-color:var(--accent);font-weight:600}
-.vs-body{flex:1;overflow-y:auto;padding:14px}
+.vs-body{flex:1;overflow-y:auto;overflow-x:hidden;padding:14px}
 .vs-summary-view,.vs-mindmap-view,.vs-qa-view{animation:vs-fade .15s ease}
 @keyframes vs-fade{from{opacity:0}to{opacity:1}}
 .vs-title{margin:0 0 8px;font-size:12px;color:var(--muted);overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
@@ -69,14 +69,14 @@ const CSS = `
 .vs-qa-send svg{width:15px;height:15px}
 .vs-qa-item{margin:0 0 10px;padding:10px 12px;background:var(--card);border-radius:10px}
 .vs-qa-q{margin:0 0 6px;font-weight:600}
-.vs-qa-a{margin:0;white-space:pre-wrap;color:var(--fg)}
+.vs-qa-a{margin:0;white-space:pre-wrap;overflow-wrap:anywhere;color:var(--fg)}
 .vs-qa-empty{color:var(--muted);font-size:12px;margin:6px 0 0}
-.vs-cc-search{position:sticky;top:-14px;z-index:2;width:100%;padding:7px 10px;margin-bottom:6px;border:1px solid var(--border);border-radius:8px;background:var(--bg);color:var(--fg);font:inherit;font-size:12px}
+.vs-cc-search{position:sticky;top:-14px;z-index:2;width:100%;box-sizing:border-box;padding:7px 10px;margin-bottom:6px;border:1px solid var(--border);border-radius:8px;background:var(--bg);color:var(--fg);font:inherit;font-size:12px}
 .vs-cc-search:focus{outline:none;border-color:var(--accent)}
 .vs-cc-row{display:flex;gap:8px;width:100%;text-align:left;border:0;border-radius:8px;background:none;padding:5px 6px;cursor:pointer;font:inherit;color:var(--fg);transition:background .15s}
 .vs-cc-row[hidden]{display:none}
 .vs-cc-row:hover{background:var(--hover)}
-.vs-cc-text{flex:1;min-width:0}
+.vs-cc-text{flex:1;min-width:0;overflow-wrap:anywhere}
 .vs-notice{display:flex;justify-content:space-between;align-items:center;gap:8px;background:var(--notice-bg);color:var(--notice-fg);padding:7px 10px;border-radius:8px;margin-bottom:10px;font-size:12px}
 .vs-notice a{color:var(--notice-fg);text-decoration:underline;cursor:pointer;white-space:nowrap}
 .vs-mm ul{margin:4px 0 4px 2px;padding-left:16px;border-left:1px solid var(--border)}
