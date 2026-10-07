@@ -58,4 +58,21 @@ describe('snapChapters', () => {
     const s = snapChapters({ tldr: '', keyPoints: [], chapters: [{ ts: 91, title: 'x', summary: '' }] }, []);
     expect(s.chapters[0].ts).toBe(91);
   });
+  it('吸附到同一片段的相邻章节 → 顺移保持递增（片尾密集段场景）', () => {
+    const segs = [0, 30, 60, 90, 120].map(start => ({ start, duration: 1, text: '' }));
+    const s = snapChapters({ tldr: '', keyPoints: [], chapters: [
+      { ts: 119, title: 'a', summary: '' },
+      { ts: 120, title: 'b', summary: '' },
+      { ts: 121, title: 'c', summary: '' },
+    ] }, segs);
+    // 三章都吸附 120 → 后两章顺移到无（已是末尾）→ 保留 120；前半可用片段时则分散
+    const segs2 = [0, 30, 60, 90, 120, 150, 180].map(start => ({ start, duration: 1, text: '' }));
+    const s2 = snapChapters({ tldr: '', keyPoints: [], chapters: [
+      { ts: 119, title: 'a', summary: '' },
+      { ts: 120, title: 'b', summary: '' },
+      { ts: 121, title: 'c', summary: '' },
+    ] }, segs2);
+    expect(s2.chapters.map(c => c.ts)).toEqual([120, 150, 180]);
+    expect(s.chapters.map(c => c.ts)).toEqual([120, 120, 120]);
+  });
 });

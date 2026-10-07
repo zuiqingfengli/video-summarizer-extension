@@ -36,5 +36,14 @@ export function snapChapters(s: Summary, segs: TranscriptSegment[]): Summary {
   const starts = segs.map(x => x.start);
   if (!starts.length) return s;
   const snap = (t: number) => starts.reduce((a, b) => (Math.abs(b - t) < Math.abs(a - t) ? b : a));
-  return { ...s, chapters: s.chapters.map(c => ({ ...c, ts: snap(c.ts) })) };
+  let prev = -1;
+  // 吸附后强制递增：LLM 偶发把多个章节钉在同一时间戳（如片尾密集段）——
+  // 重复/回退的顺移到前章之后的最近片段起点，保证可区分可跳转
+  const chapters = s.chapters.map(c => {
+    let ts = snap(c.ts);
+    if (ts <= prev) ts = starts.find(x => x > prev) ?? ts;
+    prev = ts;
+    return { ...c, ts };
+  });
+  return { ...s, chapters };
 }

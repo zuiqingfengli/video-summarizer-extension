@@ -353,7 +353,9 @@ export class SummaryPanel {
       return;
     }
     if (info.stage === 'asr_model') {
-      hint.textContent = t('progAsrModel') + (info.delta ? ` ${info.delta}` : '');
+      // delta 非空 = 真有字节在下载（文件名+%）；空 = 缓存命中只做加载/编译
+      hint.textContent = t(info.delta ? 'progAsrModelDl' : 'progAsrModel')
+        + (info.delta ? ` ${info.delta}` : '');
       return;
     }
     if (info.stage === 'asr') {

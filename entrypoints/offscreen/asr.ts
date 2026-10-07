@@ -186,6 +186,27 @@ const isHallucinationLoop = (text: string) => {
   return Math.max(...freq.values()) / w.length >= 0.7;
 };
 
+// whisper zh 输出老爱出繁体——用简体提示词把解码器往简体偏（HF prompt_ids 等价物）：
+// 前缀 = [sot, <|zh|>, <|transcribe|>] + 提示词 ids，经 decoder_input_ids 直通 generate
+let zhInitIds: number[] | null | undefined; // undefined=未尝试 null=拿不到
+async function getZhInitIds(asr: any): Promise<number[] | undefined> {
+  if (zhInitIds !== undefined) return zhInitIds ?? undefined;
+  zhInitIds = null;
+  try {
+    const gc = asr.model?.generation_config;
+    const enc = await asr.tokenizer?.('以下是简体中文的普通话转写：', { add_special_tokens: false });
+    const raw = enc?.input_ids;
+    const ids = (Array.isArray(raw) ? raw : raw?.tolist?.() ?? [[]])[0] ?? [];
+    const sot = Number(gc?.decoder_start_token_id);
+    const lang = Number(gc?.lang_to_id?.['<|zh|>']);
+    const task = Number(gc?.task_to_id?.transcribe);
+    if (Number.isFinite(sot) && Number.isFinite(lang) && Number.isFinite(task) && ids.length) {
+      zhInitIds = [sot, lang, task, ...ids.map(Number)];
+    }
+  } catch { /* 拿不到 tokenizer/config 就无提示词，照常转写 */ }
+  return zhInitIds ?? undefined;
+}
+
 async function transcribe(b64: string, model: string, tabId?: number, device?: string, lang?: string) {
   const asr = await getPipeline(model, tabId, device);
   const bytes = Uint8Array.from(atob(b64), c => c.charCodeAt(0));
@@ -198,6 +219,8 @@ async function transcribe(b64: string, model: string, tabId?: number, device?: s
     task: 'transcribe',
     // 语种提示（B站传 zh）：噪声输入下约束解码器语种，抑制英文单词幻觉
     ...(lang ? { language: lang } : {}),
+    // zh 时注入简体偏置提示词（失败则 undefined，不影响正常转写）
+    ...(lang === 'zh' ? { decoder_input_ids: await getZhInitIds(asr) } : {}),
   });
   const chunks: any[] = Array.isArray(out?.chunks) ? out.chunks : [];
   let raw = 0;
