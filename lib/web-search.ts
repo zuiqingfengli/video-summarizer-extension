@@ -9,12 +9,15 @@ const SNIPPET_MAX = 180;
 const TITLE_MAX = 120;
 const FETCH_TIMEOUT_MS = 8_000;
 
-// 短问题大多缺主语（"这个多少钱"）——前置视频标题提供领域语境；
-// 长问题自带上下文，再用标题反而稀释关键词
+// 短问题大多缺主语（"这个多少钱"）——附视频标题补领域语境，但问题必须在前：
+// Bing 靠前词定查询主题，标题前置会被"我们"这类高频词/作品名劫持整个搜索。
+// 标题开头的人称代词顺手剥掉（"我们在肯尼亚…"→"在肯尼亚…"）——同样防劫持
 export function buildSearchQuery(question: string, videoTitle?: string): string {
   const q = question.trim().slice(0, 140);
-  const t = (videoTitle ?? '').trim().replace(/\s+/g, ' ').slice(0, 50);
-  return (q.length > 60 || !t ? q : `${t} ${q}`).slice(0, 160);
+  const t = (videoTitle ?? '')
+    .replace(/^\s*(我们|你们|大家|咱们|他们|她们|up主|本视频)\s*/i, '')
+    .trim().replace(/\s+/g, ' ').slice(0, 50);
+  return (q.length > 60 || !t ? q : `${q} ${t}`).slice(0, 160);
 }
 
 export async function searchBing(
