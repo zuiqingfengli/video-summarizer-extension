@@ -206,7 +206,11 @@ export async function transcribeWhisper(
   if (!res.ok) {
     let detail = '';
     try { detail = (await res.text()).slice(0, 200); } catch { /* 忽略 */ }
-    throw new VideoSummaryError('FETCH_FAILED', `语音识别失败 ${res.status}${detail ? `: ${detail}` : ''}`);
+    // 402/欠费类响应 → 直达行动的提示（SiliconFlow code 30001、OpenAI 额度耗尽等）
+    const billing = res.status === 402 || /balance|insufficient_quota|余额|欠费/i.test(detail);
+    throw new VideoSummaryError('FETCH_FAILED',
+      `语音识别失败 ${res.status}${detail ? `: ${detail}` : ''}`
+      + (billing ? '——账户余额不足：请充值、换免费额度模型，或改用本地识别' : ''));
   }
   let j: any;
   try {
@@ -278,6 +282,9 @@ export async function testAsrEndpoint(
     throw new Error(`密钥无效或无权限（HTTP ${res.status}）${body ? `：${body}` : ''}`);
   }
   if (res.status === 404) throw new Error('端点路径不存在（404）——检查地址是否以 /v1 结尾');
+  if (res.status === 402 || /balance|insufficient_quota|余额|欠费/i.test(body)) {
+    throw new Error(`账户余额不足（HTTP ${res.status}）——请充值、换免费额度模型，或改用本地识别${body ? `：${body}` : ''}`);
+  }
   throw new Error(`HTTP ${res.status}${body ? `：${body}` : ''}`);
 }
 
