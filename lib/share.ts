@@ -51,7 +51,15 @@ export async function shareSummaryToTelegraph(
   storage: KVStore = browser.storage.local,
   fetcher: typeof fetch = fetch,
 ): Promise<string> {
-  const token = await telegraphToken(storage, fetcher);
+  // telegra.ph 大陆不可直连——网络层失败时给出可行动提示而非裸 Failed to fetch
+  const net = async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+    try {
+      return await fetcher(input, init);
+    } catch (e) {
+      throw new Error(`Telegraph 连接失败——该服务需代理访问（${String((e as Error)?.message ?? e).slice(0, 80)}）`);
+    }
+  };
+  const token = await telegraphToken(storage, net);
   // POST form body：content 放 query 会把长总结的 URL 撑爆
   const body = new URLSearchParams({
     access_token: token,
@@ -59,7 +67,7 @@ export async function shareSummaryToTelegraph(
     content: JSON.stringify(summaryToNodes(s, sourceUrl)),
     return_content: 'false',
   });
-  const res = await fetcher(`${API}/createPage`, {
+  const res = await net(`${API}/createPage`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     body,

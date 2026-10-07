@@ -5,6 +5,44 @@ function hostOf(url: string): string {
   try { return new URL(url).hostname; } catch { return ''; }
 }
 
+// 长上下文选择：无脑砍尾会把"问题恰好指向后半段"的内容丢掉（长视频常超预算）。
+// 按与问题的词重叠度选行——命中行 ±1 邻行（单句没有上下文读不懂），
+// 顺序保持，行首时间戳让引用仍可用；行间空隙用 marker 标省略，保持时序可读。
+// 无命中/问题无可分词时退回原截断行为
+export function selectQaContext(context: string, question: string, maxChars: number, marker: string): string {
+  if (context.length <= maxChars) return context;
+  const lines = context.split('\n');
+  if (lines.length < 4) return context.slice(0, maxChars) + marker;
+  // 中英通用分词：拉丁字母/数字成词，中日韩字单独成词（单字噪声大但相对打分够用）
+  const tokens = question.toLowerCase().match(/[a-z0-9]+|[㐀-鿿]/g) ?? [];
+  if (!tokens.length) return context.slice(0, maxChars) + marker;
+  const keep = new Array<boolean>(lines.length).fill(false);
+  let scored = 0;
+  for (let i = 0; i < lines.length; i++) {
+    const l = lines[i].toLowerCase();
+    if (tokens.some(t => l.includes(t))) {
+      keep[i] = true; scored++;
+      if (i > 0) keep[i - 1] = true;
+      if (i + 1 < lines.length) keep[i + 1] = true;
+    }
+  }
+  if (!scored) return context.slice(0, maxChars) + marker;
+  keep[0] = true; keep[lines.length - 1] = true; // 首尾锚点：开头主题、结尾结论永远保留
+  const out: string[] = [];
+  let size = 0, skipped = false;
+  for (let i = 0; i < lines.length; i++) {
+    if (!keep[i]) { skipped = true; continue; }
+    const extra = (skipped && out.length ? marker.length + 1 : 0) + lines[i].length + 1;
+    if (size + extra > maxChars) { skipped = true; continue; }
+    if (skipped && out.length) out.push(marker); // 段落间省略标记
+    skipped = false;
+    out.push(lines[i]);
+    size += extra;
+  }
+  if (skipped) out.push(marker); // 尾部没装下也要收尾标记
+  return out.join('\n');
+}
+
 export interface QaPromptExtra {
   /** 联网搜索结果（编号注入，不可信外部内容） */
   sources?: SearchHit[];

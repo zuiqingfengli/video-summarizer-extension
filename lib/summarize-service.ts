@@ -9,13 +9,13 @@ import { fetchBilibiliTranscript, resolveBilibiliCid, resolveBilibiliPage } from
 import { transcribeBilibiliAudio } from './asr/bilibili';
 import { summarizeTranscript } from './summarize';
 import { formatSegments } from './summarize/transcript';
-import { buildQaPrompt } from './summarize/qa-prompt';
-import { searchBing, buildSearchQuery, type SearchHit } from './web-search';
+import { buildQaPrompt, selectQaContext } from './summarize/qa-prompt';
+import { searchWeb, buildSearchQuery, type SearchHit } from './web-search';
 import { generateMindmap } from './summarize/mindmap';
 import { buildMarkdown, buildSrt, exportFilename } from './export';
 import { shareSummaryToTelegraph } from './share';
 import { loadTranscript, putTranscriptFor, transcriptKey, videoStoreId } from './transcript-store';
-import { videoUrl } from './history';
+import { videoUrl, recordHistoryEntry } from './history';
 
 export interface SummarizeRequest extends VideoRef {
   regenerate?: boolean;
@@ -148,9 +148,11 @@ export async function handleSummarize(req: SummarizeRequest, deps?: Partial<Deps
     // 实际 provider 可能 ≠ hint 推导（auto 模式 BYOK 当机→Nano 兜底）——写入键锚定
     // 真实生成者：Nano 产的进 nano 键而非 byok 键，否则 BYOK 恢复后仍命中键下的
     // 低质量结果无法自愈。若此前兜底已写过 nano 键，此处直接复用不重复生成
-    const writeKey = provider.id === 'nano'
-      ? cacheKey({ source: req.source, videoId: vid, provider: 'nano', model: 'nano', lang: settings.summaryLanguage })
-      : key;
+    const writeId = provider.id === 'nano' ? { provider: 'nano', model: 'nano' } : hint;
+    const writeKey = writeId === hint ? key : cacheKey({
+      source: req.source, videoId: vid,
+      provider: writeId.provider, model: writeId.model, lang: settings.summaryLanguage,
+    });
     if (!req.regenerate && writeKey !== key) {
       const alt = await getCached<Summary & CacheMeta>(writeKey, d.storage);
       if (alt && cacheTrusted(alt, req.source)) {
@@ -173,11 +175,19 @@ export async function handleSummarize(req: SummarizeRequest, deps?: Partial<Deps
     // setCached 失败（配额满/序列化错误）不应把成功结果变成报错
     const title = transcript.title || req.title;
     if (!summary.rawText && !transcript.partial) {
-      // 顺带写展示元数据：历史页按 _title/_url 渲染，不从键反推
+      // 顺带写展示元数据：历史页按 _title/_url 渲染，不从键反推；
+      // 成功后登记 idx:history 索引（listHistory 不再全表扫）
       await setCached(writeKey, {
         ...summary, _title: title, _source: req.source, _vid: vid,
         _url: videoUrl(req.source, req.videoId, req.p), _sv: CACHE_SV,
-      }, d.storage).catch(() => {});
+      }, d.storage)
+        .then(() => recordHistoryEntry({
+          key: writeKey, kind: 'sum', title: title ?? vid, source: req.source, vid,
+          url: videoUrl(req.source, req.videoId, req.p),
+          provider: writeId.provider, model: writeId.model, lang: settings.summaryLanguage,
+          cachedAt: Date.now(),
+        }, d.storage))
+        .catch(() => {});
     }
     // transcript.title 是服务端返回的标题（B站为 player/v2 数据）——若真拿错视频会暴露；
     // 为空时退回请求携带的页面标题
@@ -214,7 +224,7 @@ export async function handleAsk(req: AskRequest, deps?: Partial<Deps>): Promise<
     // 联网开关：与字幕加载并行——搜索失败/无结果静默退化为纯字幕问答，不阻塞回答。
     // 查询即用户输入原文（不掺标题——标题噪声词会劫持搜索主题）
     const searchP = req.web
-      ? searchBing(buildSearchQuery(req.question), settings.summaryLanguage).catch(() => [] as SearchHit[])
+      ? searchWeb(buildSearchQuery(req.question), settings.summaryLanguage).catch(() => [] as SearchHit[])
       : null;
     // store miss 时用请求携带的 payload（source/videoId/cid/tracks）回源——SW 重启后自动恢复
     const key = transcriptKey(req.source, req.videoId, req.cid, req.p);
@@ -226,10 +236,9 @@ export async function handleAsk(req: AskRequest, deps?: Partial<Deps>): Promise<
     }
     if (!transcript.segments.length) throw new VideoSummaryError('NO_CAPTIONS', '字幕内容为空');
     const sources = searchP ? await searchP : [];
-    let context = formatSegments(transcript.segments);
-    if (context.length > QA_CONTEXT_MAX) {
-      context = context.slice(0, QA_CONTEXT_MAX) + TRUNCATED_MARK[settings.summaryLanguage];
-    }
+    // 超限时按问题相关性选段而非砍尾——「问的是后半段」类问题不再丢内容
+    const context = selectQaContext(
+      formatSegments(transcript.segments), req.question, QA_CONTEXT_MAX, TRUNCATED_MARK[settings.summaryLanguage]);
     // QA 历史键（写读共用）：cid 用 transcript.resolvedCid 规范化——页面侧 cid
     // 提取抖动（有/无）会产生不同键形，写读必须锚定同一权威值
     const canonicalCid = req.source === 'bilibili' ? (transcript.resolvedCid ?? req.cid) : req.cid;
@@ -406,9 +415,11 @@ export async function handleMindmap(req: MindmapRequest, deps?: Partial<Deps>): 
     const provider = await d.resolveProvider(settings);
     // 与总结同口径：写键锚定实际 provider——Nano 兜底产物进 nano 键，
     // 不钉死在 hint 推导的 byok 键下；若 Nano 键已有可信条目直接复用
-    const writeKey = provider.id === 'nano'
-      ? cacheKey({ source: req.source, videoId: vid, provider: 'nano', model: 'nano', lang }, 'mm')
-      : key;
+    const writeId = provider.id === 'nano' ? { provider: 'nano', model: 'nano' } : hint;
+    const writeKey = writeId === hint ? key : cacheKey({
+      source: req.source, videoId: vid,
+      provider: writeId.provider, model: writeId.model, lang,
+    }, 'mm');
     if (writeKey !== key) {
       const alt = await getCached<MindmapNode & CacheMeta>(writeKey, d.storage);
       if (alt && cacheTrusted(alt, req.source)) return { ok: true, mindmap: alt, fromCache: true };
@@ -417,7 +428,14 @@ export async function handleMindmap(req: MindmapRequest, deps?: Partial<Deps>): 
     // setCached 失败不应把成功结果变成报错；顺带写展示元数据供历史页。
     // 与总结同策略：ASR 部分转写产的导图不缓存——重试应拿全量而非命中残缺
     if (!transcript.partial) {
-      await setCached(writeKey, { ...mindmap, ...mmMeta }, d.storage).catch(() => {});
+      await setCached(writeKey, { ...mindmap, ...mmMeta }, d.storage)
+        .then(() => recordHistoryEntry({
+          key: writeKey, kind: 'mm', title: req.title ?? vid, source: req.source, vid,
+          url: videoUrl(req.source, req.videoId, req.p),
+          provider: writeId.provider, model: writeId.model, lang,
+          cachedAt: Date.now(),
+        }, d.storage))
+        .catch(() => {});
     }
     return { ok: true, mindmap };
   } catch (e: any) {

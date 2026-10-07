@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
-import { parseBingHtml, buildSearchQuery, searchBing } from '../lib/web-search';
-import { buildQaPrompt } from '../lib/summarize/qa-prompt';
+import { parseBingHtml, buildSearchQuery, searchBing, searchWeb, searchDuckDuckGo, parseDdgHtml } from '../lib/web-search';
+import { buildQaPrompt, selectQaContext } from '../lib/summarize/qa-prompt';
 
 const b64url = (s: string) => btoa(unescape(encodeURIComponent(s))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 
@@ -92,5 +92,101 @@ describe('buildQaPrompt + sources', () => {
     });
     expect(p.user).toContain('联网搜索结果');
     expect(p.user).toContain('此前的问答记录');
+  });
+});
+
+// DDG Lite 真实结构：result-link 锚点 + 紧随的 result-snippet td
+const DDG_HTML = `
+<table class="results">
+<tr><td><a rel="nofollow" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.com%2Fx&amp;rut=abc" class='result-link'>示例标题 &amp; 实体</a></td></tr>
+<tr><td class='result-snippet'>这是第一段摘要<b>加粗词</b>尾部</td></tr>
+<tr><td><a rel="nofollow" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.com%2Fy&amp;rut=def" class='result-link'>第二条</a></td></tr>
+<tr><td class='result-snippet'>第二条摘要</td></tr>
+<tr><td><a href="//duckduckgo.com/l/?uddg=javascript%3Aalert(1)&amp;rut=z" class='result-link'>坏链接应丢</a></td></tr>
+</table>`;
+
+describe('parseDdgHtml', () => {
+  it('解析 result-link/result-snippet 块，uddg 包装解码，非 http 链接丢弃', () => {
+    const hits = parseDdgHtml(DDG_HTML);
+    expect(hits).toHaveLength(2);
+    expect(hits[0]).toMatchObject({ url: 'https://example.com/x' });
+    expect(hits[0].title).toContain('示例标题');
+    expect(hits[0].snippet).toContain('加粗词');
+    expect(hits[1].url).toBe('https://example.com/y');
+  });
+  it('垃圾 HTML → 空数组', () => {
+    expect(parseDdgHtml('')).toEqual([]);
+    expect(parseDdgHtml('<table></table>')).toEqual([]);
+  });
+});
+
+describe('searchWeb 降级链', () => {
+  it('Bing 有结果 → 不触发降级', async () => {
+    const f = vi.fn(async () => ({ ok: true, text: async () => BING_HTML } as any));
+    const hits = await searchWeb('q', 'zh', f as any);
+    expect(hits).toHaveLength(3);
+    expect(f).toHaveBeenCalledTimes(1); // 只打了 Bing
+  });
+  it('Bing 零结果（验证页）→ DDG Lite 兜底', async () => {
+    const f = vi.fn(async (url: any) => {
+      const u = String(url);
+      if (u.includes('bing.com')) return { ok: true, text: async () => '<html>challenge</html>' } as any;
+      if (u.includes('duckduckgo.com')) return { ok: true, text: async () => DDG_HTML } as any;
+      throw new Error('unexpected ' + u);
+    });
+    const hits = await searchWeb('q', 'zh', f as any);
+    expect(hits).toHaveLength(2);
+    expect(hits[0].url).toBe('https://example.com/x');
+  });
+  it('Bing 抛错 → DDG 兜底；两源全挂 → 空数组（静默降级）', async () => {
+    const bingDown = vi.fn(async (url: any) => {
+      const u = String(url);
+      if (u.includes('bing.com')) throw new Error('conn refused');
+      return { ok: true, text: async () => DDG_HTML } as any;
+    });
+    expect(await searchWeb('q', 'zh', bingDown as any)).toHaveLength(2);
+    const allDown = vi.fn(async () => { throw new Error('offline'); });
+    expect(await searchWeb('q', 'zh', allDown as any)).toEqual([]);
+  });
+  it('searchDuckDuckGo 直接调用：POST lite 端点', async () => {
+    const f = vi.fn(async (_url: any, init: any) => {
+      expect(init.method).toBe('POST');
+      expect(init.body).toContain('q=');
+      return { ok: true, text: async () => DDG_HTML } as any;
+    });
+    expect(await searchDuckDuckGo('q 词', 'zh', f as any)).toHaveLength(2);
+  });
+});
+
+describe('selectQaContext 相关性截断', () => {
+  const line = (i: number) => `[${Math.floor(i / 60)}:${String(i % 60).padStart(2, '0')}] 普通内容行${i}`;
+  it('未超限原样返回', () => {
+    const ctx = '[0:00] short line';
+    expect(selectQaContext(ctx, 'q', 1000, '…')).toBe(ctx);
+  });
+  it('超限时保留问题命中行而非砍尾（尾部答案不被丢）', () => {
+    const lines = Array.from({ length: 100 }, (_, i) => line(i));
+    lines[80] = '[1:20] 关于肯尼亚市场的细节说明';
+    const out = selectQaContext(lines.join('\n'), '肯尼亚市场怎么样', 500, '…[省略]');
+    expect(out).toContain('肯尼亚市场');
+    expect(out).toContain(lines[0]);    // 首行锚点
+    expect(out).toContain(lines[99]);   // 尾行锚点
+    expect(out).toContain('[省略]');    // 段落空隙有省略标记
+    expect(out.length).toBeLessThan(700);
+  });
+  it('命中行带 ±1 邻行（单句上下文）', () => {
+    const lines = Array.from({ length: 50 }, (_, i) => line(i));
+    lines[25] = '[0:25] 命中行关键词在此';
+    const out = selectQaContext(lines.join('\n'), '关键词', 400, '…');
+    expect(out).toContain(lines[24]); // 上一行
+    expect(out).toContain(lines[25]);
+    expect(out).toContain(lines[26]); // 下一行
+  });
+  it('问题无可分词/无命中 → 退回原截断行为', () => {
+    const ctx = Array.from({ length: 30 }, (_, i) => line(i).repeat(40)).join('\n');
+    const out = selectQaContext(ctx, '？？？', 300, '…[已截断]');
+    expect(out.endsWith('…[已截断]')).toBe(true);
+    const noHit = selectQaContext(ctx, 'zzznohit', 300, '…[已截断]');
+    expect(noHit.endsWith('…[已截断]')).toBe(true);
   });
 });

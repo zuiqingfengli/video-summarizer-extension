@@ -111,7 +111,7 @@ export default defineBackground(() => {
             // 跨视频数量治理由 appendQaHistory 自带上限负责
             const all = await browser.storage.local.get(null);
             const keys = Object.keys(all).filter(k =>
-              k.startsWith('sum:') || k.startsWith('mm:') || k.startsWith('tr:'));
+              k.startsWith('sum:') || k.startsWith('mm:') || k.startsWith('tr:') || k === 'idx:history');
             if (keys.length) await browser.storage.local.remove(keys);
             sendResponse({ ok: true, cleared: keys.length });
             break;
@@ -141,5 +141,18 @@ export default defineBackground(() => {
     const [tab] = await browser.tabs.query({ active: true, currentWindow: true });
     if (!tab?.id) return;
     try { await browser.tabs.sendMessage(tab.id, { type: 'TOGGLE_PANEL' }); } catch {}
+  });
+
+  // 工具栏图标点击 = Alt+S 的另一入口（action 无 popup 才有 onClicked）；
+  // 点击 tab 无 content script（chrome://、商店、其他站）时静默失败
+  browser.action.onClicked.addListener(tab => {
+    if (tab?.id === undefined) return;
+    void browser.tabs.sendMessage(tab.id, { type: 'TOGGLE_PANEL' }).catch(() => {});
+  });
+
+  // 首次安装直接开设置页——不配 BYOK 或 Nano 不可用时插件无法工作，
+  // 用户不该自己摸去 chrome://extensions 找入口
+  browser.runtime.onInstalled.addListener(details => {
+    if (details.reason === 'install') void browser.runtime.openOptionsPage();
   });
 });

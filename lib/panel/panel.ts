@@ -204,9 +204,11 @@ export class SummaryPanel {
     // 否则视觉上"关"着、实际仍在联网（状态撒谎，且悄把问题发给 bing.com）
     const webChip = p.querySelector('.vs-qa-web')!;
     webChip.classList.toggle('on', this.webOn);
+    webChip.setAttribute('aria-pressed', String(this.webOn)); // 切换钮可访问语义
     webChip.addEventListener('click', () => {
       this.webOn = !this.webOn;
       webChip.classList.toggle('on', this.webOn);
+      webChip.setAttribute('aria-pressed', String(this.webOn));
     });
     p.querySelector('.vs-qa-send')!.addEventListener('click', () => void this.ask());
     p.querySelector<HTMLInputElement>('.vs-qa-input')!.addEventListener('keydown', e => {

@@ -24,10 +24,15 @@ export default defineConfig({
       '*://*.acgvideo.com/*',
       // Telegraph 分享发布（SW fetch 需要 host 权限；只发总结正文，不含密钥）
       '*://api.telegra.ph/*',
-      // 问答「联网」开关：Bing 网页搜索（国内自动跳 cn.bing.com，同属 *.bing.com）
+      // 问答「联网」开关：Bing 网页搜索（国内自动跳 cn.bing.com，同属 *.bing.com）；
+      // DuckDuckGo Lite 降级源——Bing 验证页/故障时代理环境兜底
       '*://*.bing.com/*',
+      '*://*.duckduckgo.com/*',
     ],
     optional_host_permissions: ['*://*/*'],
+    // 工具栏图标入口：无 popup → 点击派发 action.onClicked，SW 转发 TOGGLE_PANEL
+    // 给活动标签页（等价 Alt+S）。default_title 缺省即用扩展名
+    action: {},
     commands: {
       'toggle-panel': {
         suggested_key: { default: 'Alt+S' },

@@ -35,6 +35,75 @@ export async function searchBing(
   return parseBingHtml(await res.text());
 }
 
+// 搜索编排：Bing 主路 → 抛错或零结果时 DuckDuckGo Lite 兜底。
+// Bing 偶尔会返回验证页/改版页面（解析出 0 条）；DDG 国内被墙，
+// 仅在用户有代理时兜底成功——对主路径零影响，调用方把空数组当"搜索不可用"降级
+export async function searchWeb(
+  query: string, lang: 'zh' | 'en' = 'zh',
+  fetchImpl: typeof fetch = fetch,
+): Promise<SearchHit[]> {
+  try {
+    const hits = await searchBing(query, lang, fetchImpl);
+    if (hits.length) return hits;
+  } catch { /* Bing 故障/网络断 → 降级源接手 */ }
+  try { return await searchDuckDuckGo(query, lang, fetchImpl); } catch { return []; }
+}
+
+// DDG Lite：纯 HTML 表格结果页，POST q= 查询。大陆被墙，是代理用户的兜底源
+export async function searchDuckDuckGo(
+  query: string, _lang: 'zh' | 'en' = 'zh',
+  fetchImpl: typeof fetch = fetch,
+): Promise<SearchHit[]> {
+  const res = await fetchImpl('https://lite.duckduckgo.com/lite/', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'text/html' },
+    body: `q=${encodeURIComponent(query)}`,
+    signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+  });
+  if (!res.ok) throw new Error(`DDG HTTP ${res.status}`);
+  return parseDdgHtml(await res.text());
+}
+
+// lite 结构：<a class='result-link' href='//duckduckgo.com/l/?uddg=…'>标题</a>
+// 摘要紧随其后的 <td class='result-snippet'>…</td>
+export function parseDdgHtml(html: string): SearchHit[] {
+  const hits: SearchHit[] = [];
+  const seen = new Set<string>();
+  const re = /<a\b[^>]*>([\s\S]*?)<\/a>/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(html))) {
+    if (!/class\s*=\s*['"][^'"]*result-link/.test(m[0])) continue;
+    const href = /href\s*=\s*['"]([^'"]+)['"]/.exec(m[0])?.[1] ?? '';
+    const url = decodeDdgUrl(href);
+    if (!url || seen.has(url)) continue;
+    const title = stripHtml(m[1]).slice(0, TITLE_MAX);
+    if (!title) continue;
+    // 摘要块锚在链接之后不远处；限窗 3000 字符防误吸到下个结果
+    const after = html.slice(m.index + m[0].length, m.index + m[0].length + 3000);
+    const snip = /<td[^>]*class\s*=\s*['"][^'"]*result-snippet['"][^>]*>([\s\S]*?)<\/td>/.exec(after);
+    hits.push({ title, url, snippet: stripHtml(snip?.[1] ?? '').slice(0, SNIPPET_MAX) });
+    seen.add(url);
+    if (hits.length >= MAX_HITS) break;
+  }
+  return hits;
+}
+
+// DDG 结果链接形如 //duckduckgo.com/l/?uddg=<encodeURIComponent 目标>&rut=…
+// ——抽出真实目标；个别结果直接是真链接（无包装）时原样返回
+function decodeDdgUrl(href: string): string | null {
+  const u = stripHtml(href);
+  if (!u) return null;
+  const abs = u.startsWith('//') ? `https:${u}` : u;
+  try {
+    const p = new URL(abs);
+    if (p.hostname.endsWith('duckduckgo.com') && p.pathname.startsWith('/l')) {
+      const target = p.searchParams.get('uddg');
+      return target && /^https?:/i.test(target) ? target : null;
+    }
+    return /^https?:/i.test(abs) ? abs : null;
+  } catch { return null; }
+}
+
 export function parseBingHtml(html: string): SearchHit[] {
   const hits: SearchHit[] = [];
   const seen = new Set<string>();

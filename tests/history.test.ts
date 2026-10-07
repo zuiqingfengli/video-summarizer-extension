@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { deleteHistoryEntry, listHistory, videoUrl } from '../lib/history';
+import { deleteHistoryEntry, listHistory, recordHistoryEntry, videoUrl } from '../lib/history';
 import { fakeStorage } from './fakes';
 
 const NOW = Date.now();
@@ -84,5 +84,63 @@ describe('deleteHistoryEntry', () => {
     await deleteHistoryEntry('sum:youtube:v1:byok:m:zh', s as any);
     expect(await listHistory(s as any)).toHaveLength(0);
     expect((await s.get('keep')).keep).toBe(1);
+  });
+});
+
+const IDX = 'idx:history';
+const idxEntry = (key: string, cachedAt: number, extra: any = {}) => ({
+  key, kind: 'sum' as const, title: 'T', source: 'youtube', vid: 'v1',
+  url: 'https://www.youtube.com/watch?v=v1', provider: 'byok', model: 'm',
+  lang: 'zh', cachedAt, ...extra,
+});
+
+describe('idx:history 索引', () => {
+  it('索引存在时按索引渲染——不全表扫描（未入索引的键不出现）', async () => {
+    const s = await seed({
+      [IDX]: { entries: [idxEntry('sum:youtube:v1:byok:m:zh', NOW)] },
+      // 未入索引的"幽灵"键——走全表才会被看见；走索引就看不到
+      'sum:youtube:ghost:byok:m:zh': { _cachedAt: NOW },
+    });
+    const list = await listHistory(s as any);
+    expect(list).toHaveLength(1);
+    expect(list[0].vid).toBe('v1');
+  });
+
+  it('索引缺失时全表扫描 + 顺手重建索引供下次走捷径', async () => {
+    const s = await seed({ 'sum:youtube:v1:byok:m:zh': { _title: '视频T', _url: 'u', _cachedAt: NOW } });
+    const list = await listHistory(s as any);
+    expect(list).toHaveLength(1);
+    const idx = (await s.get(IDX))[IDX];
+    expect(idx.entries[0].key).toBe('sum:youtube:v1:byok:m:zh');
+    expect(idx.entries[0].title).toBe('视频T');
+  });
+
+  it('索引内过期条目按 TTL 过滤（evict 删键但索引漂移时自行过期）', async () => {
+    const s = await seed({
+      [IDX]: { entries: [
+        idxEntry('sum:youtube:old:byok:m:zh', NOW - 40 * 24 * 3600_000, { vid: 'old' }),
+        idxEntry('sum:youtube:new:byok:m:zh', NOW, { vid: 'new' }),
+      ] },
+    });
+    const list = await listHistory(s as any);
+    expect(list).toHaveLength(1);
+    expect(list[0].vid).toBe('new');
+  });
+
+  it('recordHistoryEntry 登记 + deleteHistoryEntry 摘除', async () => {
+    const s = fakeStorage();
+    await recordHistoryEntry(idxEntry('sum:youtube:v1:byok:m:zh', NOW), s as any);
+    expect(await listHistory(s as any)).toHaveLength(1);
+    await deleteHistoryEntry('sum:youtube:v1:byok:m:zh', s as any);
+    expect((await s.get(IDX))[IDX].entries).toHaveLength(0);
+  });
+
+  it('同键重写覆盖索引条目而非重复', async () => {
+    const s = fakeStorage();
+    await recordHistoryEntry(idxEntry('sum:youtube:v1:byok:m:zh', NOW - 100, { title: '旧标题' }), s as any);
+    await recordHistoryEntry(idxEntry('sum:youtube:v1:byok:m:zh', NOW, { title: '新标题' }), s as any);
+    const list = await listHistory(s as any);
+    expect(list).toHaveLength(1);
+    expect(list[0].title).toBe('新标题');
   });
 });

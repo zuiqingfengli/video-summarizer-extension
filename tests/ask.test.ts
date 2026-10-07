@@ -141,4 +141,18 @@ describe('handleAsk', () => {
     const histPart = seen!.user.split('用户问题')[0];
     expect(histPart).not.toContain('本轮问题');
   });
+  it('qa: 跨视频治理——历史超 80 个视频时淘汰最旧（qa: 已非缓存清理范围）', async () => {
+    const storage = fakeStorage();
+    const seeds: Record<string, any> = {};
+    for (let i = 0; i < 85; i++) {
+      seeds[`qa:youtube:v${String(i).padStart(3, '0')}`] = { entries: [{ q: 'q', a: 'a', t: i }], _cachedAt: 1000 + i };
+    }
+    await storage.set(seeds);
+    const d = deps({ storage });
+    const r = await handleAsk({ source: 'youtube', videoId: 'vNew', question: 'q' }, d);
+    expect(r.ok).toBe(true);
+    const qaKeys = Object.keys(await storage.get(null)).filter(k => k.startsWith('qa:'));
+    expect(qaKeys.length).toBeLessThanOrEqual(80);
+    expect(qaKeys).toContain('qa:youtube:vNew'); // 刚问的最新的保留
+  });
 });
