@@ -13,7 +13,7 @@
   "qaPlaceholder": { "message": "Ask about this video…" },
   "qaThinking": { "message": "Thinking…" },
   "qaWebToggle": { "message": "Web" },
-  "qaWebHint": { "message": "Answer with Bing search results (sends your question and the video title to bing.com)" },
+  "qaWebHint": { "message": "Answer with Bing search results (sends your question text to bing.com)" },
   "qaThinkingWeb": { "message": "Searching the web…" },
   "qaSources": { "message": "Sources" },
   "btnAsk": { "message": "Ask" },

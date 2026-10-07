@@ -13,7 +13,7 @@
   "qaPlaceholder": { "message": "问这个视频…" },
   "qaThinking": { "message": "思考中…" },
   "qaWebToggle": { "message": "联网" },
-  "qaWebHint": { "message": "结合必应搜索结果回答（会向 bing.com 发送你的问题与视频标题）" },
+  "qaWebHint": { "message": "结合必应搜索结果回答（会向 bing.com 发送你输入的问题）" },
   "qaThinkingWeb": { "message": "联网搜索中…" },
   "qaSources": { "message": "参考来源" },
   "btnAsk": { "message": "提问" },
