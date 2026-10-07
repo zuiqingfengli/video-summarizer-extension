@@ -1,5 +1,6 @@
 import { browser } from 'wxt/browser';
 import { DEFAULT_SETTINGS, endpointOrigin, ensureEndpointPermission } from '../../lib/settings';
+import { testAsrEndpoint } from '../../lib/asr/bilibili';
 import { deleteHistoryEntry, listHistory } from '../../lib/history';
 import { createOffscreenSender } from '../../lib/llm/gemini-nano';
 import { t } from '../../lib/i18n';
@@ -196,6 +197,52 @@ browser.runtime.onMessage.addListener((msg: any) => {
     ? `${t('asrModelLoading')} ${info.i}/${info.n} ${info.delta}`
     : `${t('asrModelLoading')} ${info.i}/${info.n}`;
   setModelStat(id, text);
+});
+
+// —— ASR「测试当前配置」——按当前选中的识别方式测：
+// api 档 = 用表单里的端点/密钥/模型发一个 0.5s 测试音频（表单未保存也生效）；
+// local 档 = 探测 GPU 适配器 + 所选模型缓存状态（零下载，秒回）
+async function localAsrCheck(): Promise<string> {
+  const model = ($('asrLocalModel') as unknown as HTMLSelectElement).value;
+  const devSel = ($('asrDevice') as unknown as HTMLSelectElement).value;
+  let gpu = false;
+  try { gpu = !!(navigator as any).gpu && await (navigator as any).gpu.requestAdapter(); } catch { /* 探测失败按无显卡 */ }
+  const s = (await asrCacheStats()).get(model);
+  const cacheText = s?.files
+    ? t('asrModelCached', [String(s.files), s.bytes > 0 ? ` ~${Math.max(1, Math.round(s.bytes / 1048576))}MB` : ''])
+    : t('asrTestNotCached');
+  const devText = devSel === 'webgpu' && !gpu ? t('asrTestNoGpuWarn')
+    : gpu ? t('asrTestGpuOk') : t('asrTestCpuOnly');
+  return `${model}：${devText}；${cacheText}`;
+}
+
+$('asrTest').addEventListener('click', async () => {
+  const btn = $('asrTest') as unknown as HTMLButtonElement;
+  const out = $('asrTestResult');
+  btn.disabled = true;
+  out.style.color = '';
+  out.textContent = t('asrTesting');
+  try {
+    const local = ($('asrMode') as unknown as HTMLSelectElement).value === 'local';
+    if (local) {
+      out.textContent = await localAsrCheck();
+    } else {
+      const asrEndpoint = $('asrEndpoint').value.trim();
+      const asrApiKey = $('asrApiKey').value.trim();
+      const asrModel = $('asrModel').value.trim();
+      if (!asrEndpoint || !asrApiKey) throw new Error(t('asrTestNeedCfg'));
+      if (!endpointOrigin(asrEndpoint)) throw new Error(t('errEndpoint'));
+      // host 权限申请要在用户手势里——此处就是
+      await ensureEndpointPermission(asrEndpoint);
+      out.textContent = await testAsrEndpoint({ asrEndpoint, asrApiKey, asrModel });
+    }
+    out.style.color = 'var(--ok)';
+  } catch (e) {
+    out.style.color = 'var(--err)';
+    out.textContent = String((e as Error)?.message ?? e);
+  } finally {
+    btn.disabled = false;
+  }
 });
 
 $('save').addEventListener('click', async () => {

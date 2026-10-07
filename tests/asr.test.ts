@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { ASR_MAX_BYTES, fetchBilibiliAudio, splitFmp4, transcribeWhisper, transcribeBilibiliAudio } from '../lib/asr/bilibili';
+import { ASR_MAX_BYTES, fetchBilibiliAudio, splitFmp4, transcribeWhisper, transcribeBilibiliAudio, makeTestWav, testAsrEndpoint } from '../lib/asr/bilibili';
 import { defaultFetchTranscript } from '../lib/summarize-service';
 import { DEFAULT_SETTINGS } from '../lib/settings';
 import type { Settings } from '../lib/types';
@@ -576,5 +576,63 @@ describe('defaultFetchTranscript：NO_CAPTIONS → ASR 兜底', () => {
     const settings: Settings = { ...DEFAULT_SETTINGS, asrEnabled: true, asrMode: 'local' };
     await expect(defaultFetchTranscript({ source: 'bilibili', videoId: 'BV9', cid: 42, p: 1 }, settings))
       .rejects.toMatchObject({ code: 'FETCH_FAILED', message: expect.stringContaining('本地') });
+  });
+});
+
+describe('makeTestWav / testAsrEndpoint（设置页测试连接）', () => {
+  it('WAV 结构：RIFF/WAVE 头 + 16bit 单声道数据块', async () => {
+    const blob = makeTestWav(0.5);
+    const dv = new DataView(await blob.arrayBuffer());
+    const s = (o: number, n: number) => String.fromCharCode(...new Uint8Array(dv.buffer, o, n));
+    expect(s(0, 4)).toBe('RIFF');
+    expect(s(8, 4)).toBe('WAVE');
+    expect(s(12, 4)).toBe('fmt ');
+    expect(s(36, 4)).toBe('data');
+    expect(dv.getUint16(22, true)).toBe(1); // 单声道
+    expect(dv.getUint32(24, true)).toBe(16000);
+    expect(dv.getUint16(34, true)).toBe(16); // 16bit
+    expect(dv.getUint32(40, true)).toBe(16000 * 0.5 * 2);
+    expect(blob.size).toBe(44 + 16000 * 0.5 * 2);
+  });
+
+  const cfg = { asrEndpoint: 'https://e/v1', asrApiKey: 'k', asrModel: 'm' };
+
+  it('200 → 连接成功（含主机名）', async () => {
+    const fetcher = vi.fn(async () => ({ ok: true, status: 200, text: async () => '{"text":""}' })) as any;
+    const r = await testAsrEndpoint(cfg, fetcher);
+    expect(r).toContain('连接成功');
+    expect(r).toContain('e');
+    // 请求形状：multipart 到 /audio/transcriptions，带 Bearer
+    const [url, init] = fetcher.mock.calls[0];
+    expect(String(url)).toBe('https://e/v1/audio/transcriptions');
+    expect((init.headers as any).Authorization).toBe('Bearer k');
+    expect((init.body as FormData).get('model')).toBe('m');
+  });
+
+  it('401/403 → 密钥无效提示', async () => {
+    const fetcher = vi.fn(async () => ({ ok: false, status: 401, text: async () => 'bad key' })) as any;
+    await expect(testAsrEndpoint(cfg, fetcher)).rejects.toThrow('密钥无效');
+  });
+
+  it('404 → 端点路径提示（/v1 结尾）', async () => {
+    const fetcher = vi.fn(async () => ({ ok: false, status: 404, text: async () => 'nf' })) as any;
+    await expect(testAsrEndpoint(cfg, fetcher)).rejects.toThrow('/v1');
+  });
+
+  it('其它错误 → HTTP 码 + 响应体片段（模型名错的诊断信息在里面）', async () => {
+    const fetcher = vi.fn(async () => ({ ok: false, status: 400, text: async () => 'model xxx does not exist' })) as any;
+    await expect(testAsrEndpoint(cfg, fetcher)).rejects.toThrow('model xxx does not exist');
+  });
+
+  it('网络层失败 → 无法连接 + 主机名', async () => {
+    const fetcher = vi.fn(async () => { throw new TypeError('Failed to fetch'); }) as any;
+    await expect(testAsrEndpoint(cfg, fetcher)).rejects.toThrow('无法连接');
+  });
+
+  it('端点地址无效 → 直接报错不发请求', async () => {
+    const fetcher = vi.fn();
+    await expect(testAsrEndpoint({ asrEndpoint: '::bad', asrApiKey: 'k', asrModel: 'm' }, fetcher as any))
+      .rejects.toThrow('端点地址无效');
+    expect(fetcher).not.toHaveBeenCalled();
   });
 });

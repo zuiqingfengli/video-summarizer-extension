@@ -230,6 +230,57 @@ export async function transcribeWhisper(
   return { segments, language: typeof j?.language === 'string' ? j.language : undefined };
 }
 
+// 0.5s 16kHz 单声道正弦音 WAV——端点连通性测试用。
+// 不送纯静音：个别端点把全零音频当空请求拒，给个 440Hz 音更稳
+export function makeTestWav(seconds = 0.5, freq = 440): Blob {
+  const rate = 16000;
+  const n = Math.floor(rate * seconds);
+  const buf = new ArrayBuffer(44 + n * 2);
+  const dv = new DataView(buf);
+  const ws = (o: number, s: string) => { for (let i = 0; i < s.length; i++) dv.setUint8(o + i, s.charCodeAt(i)); };
+  ws(0, 'RIFF'); dv.setUint32(4, 36 + n * 2, true); ws(8, 'WAVE');
+  ws(12, 'fmt '); dv.setUint32(16, 16, true); dv.setUint16(20, 1, true); // PCM
+  dv.setUint16(22, 1, true); dv.setUint32(24, rate, true); // 单声道 16kHz
+  dv.setUint32(28, rate * 2, true); dv.setUint16(32, 2, true); dv.setUint16(34, 16, true);
+  ws(36, 'data'); dv.setUint32(40, n * 2, true);
+  for (let i = 0; i < n; i++) {
+    dv.setInt16(44 + i * 2, Math.round(Math.sin((2 * Math.PI * freq * i) / rate) * 0.3 * 32767), true);
+  }
+  return new Blob([buf], { type: 'audio/wav' });
+}
+
+// 设置页「测试连接」：往端点发一个 0.5s 测试音频。200 = 端点/密钥/模型链路
+// 全通（识别内容无关紧要）；状态码分类成可行动结论，比笼统报错有用
+export async function testAsrEndpoint(
+  settings: Pick<Settings, 'asrEndpoint' | 'asrApiKey' | 'asrModel'>,
+  fetcher: typeof fetch = fetch,
+): Promise<string> {
+  const url = `${String(settings.asrEndpoint ?? '').replace(/\/+$/, '')}/audio/transcriptions`;
+  const host = (() => { try { return new URL(url).host; } catch { return ''; } })();
+  if (!host) throw new Error('端点地址无效');
+  const fd = new FormData();
+  fd.append('file', makeTestWav(), 'test.wav');
+  fd.append('model', settings.asrModel || 'whisper-1');
+  let res: Response;
+  try {
+    res = await fetcher(url, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${settings.asrApiKey}` },
+      body: fd,
+      signal: AbortSignal.timeout(30_000),
+    });
+  } catch (e) {
+    throw new Error(`无法连接 ${host}（${String((e as Error)?.message ?? e).slice(0, 80)}）——检查端点地址/代理/权限`);
+  }
+  if (res.ok) return `连接成功——${host} 端点/密钥/模型可用`;
+  const body = (await res.text().catch(() => '')).slice(0, 160);
+  if (res.status === 401 || res.status === 403) {
+    throw new Error(`密钥无效或无权限（HTTP ${res.status}）${body ? `：${body}` : ''}`);
+  }
+  if (res.status === 404) throw new Error('端点路径不存在（404）——检查地址是否以 /v1 结尾');
+  throw new Error(`HTTP ${res.status}${body ? `：${body}` : ''}`);
+}
+
 // 单片转写器签名：Whisper 兼容端点 / 本地 offscreen 两种实现共用同一片循环
 export type ChunkTranscriber = (audio: Blob) => Promise<{ segments: TranscriptSegment[]; language?: string }>;
 
