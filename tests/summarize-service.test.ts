@@ -132,6 +132,28 @@ describe('handleSummarize', () => {
     const all = await storage.get(null);
     expect(Object.keys(all).some(k => k.includes('BV1-c42'))).toBe(true);
   });
+  it('provider 实际兜底为 nano → 写 nano 键而非 hint 的 byok 键（可自愈）', async () => {
+    const storage = fakeStorage();
+    const nanoProvider: LLMProvider = {
+      id: 'nano', isAvailable: async () => true,
+      complete: async () => JSON.stringify({ tldr: 'NANO产', keyPoints: [], chapters: [{ ts: 0, title: 'c', summary: 's' }] }),
+    };
+    const d = deps({
+      storage,
+      getSettings: async () => ({ providerMode: 'auto' as const, endpoint: 'https://api.deepseek.com', apiKey: 'k', model: 'deepseek-chat', summaryLanguage: 'zh' as const, panelDefaultOpen: false }),
+      resolveProvider: async () => nanoProvider, // BYOK 当机 → nano 兜底
+    });
+    const r = await handleSummarize({ source: 'youtube', videoId: 'v1' }, d);
+    expect(r).toMatchObject({ ok: true });
+    const all = await storage.get(null);
+    // Nano 产的总结必须写 nano 键——写进 byok 键会钉死：BYOK 恢复后也永远命中它
+    expect(Object.keys(all).some(k => k.includes('byok@'))).toBe(false);
+    expect((all['sum:youtube:v1:nano:nano:zh'] as any)?.tldr).toBe('NANO产');
+    // 再次请求：resolve 仍是 nano → 命中 nano 键复用，不重复生成
+    const r2 = await handleSummarize({ source: 'youtube', videoId: 'v1' }, d);
+    expect(r2).toMatchObject({ ok: true, fromCache: true });
+    expect(d.fetchTranscript).toHaveBeenCalledTimes(1);
+  });
 });
 
   it('缓存值附带历史页元数据（_title/_source/_vid/_url）', async () => {

@@ -75,4 +75,22 @@ describe('buildQaPrompt + sources', () => {
     const en = buildQaPrompt('ctx', 'q', 'en', [{ title: 'T', url: 'https://a.b/c', snippet: 's' }]);
     expect(en.user).toContain('Web search results');
   });
+  it('history：此前问答注入 prompt（多轮指代上下文）', () => {
+    const p = buildQaPrompt('ctx', 'q', 'zh', { history: [{ q: '旧问', a: '旧答' }] });
+    expect(p.user).toContain('此前的问答记录');
+    expect(p.user).toContain('Q: 旧问');
+    expect(p.user).toContain('A: 旧答');
+    expect(p.system).toContain('追问');
+    // 无历史时 prompt 不提历史
+    const plain = buildQaPrompt('ctx', 'q', 'zh');
+    expect(plain.user).not.toContain('问答记录');
+  });
+  it('sources + history 可同时注入', () => {
+    const p = buildQaPrompt('ctx', 'q', 'zh', {
+      sources: [{ title: 'T', url: 'https://a.b/c', snippet: 's' }],
+      history: [{ q: '旧问', a: '旧答' }],
+    });
+    expect(p.user).toContain('联网搜索结果');
+    expect(p.user).toContain('此前的问答记录');
+  });
 });

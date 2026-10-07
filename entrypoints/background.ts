@@ -106,10 +106,12 @@ export default defineBackground(() => {
             sendResponse({ ok: true });
             break;
           case 'CLEAR_CACHE': {
-            // 只清 sum:/mm:/qa:/tr: 前缀的缓存键，保留 settings 等非缓存数据
+            // 只清 sum:/mm:/tr: 前缀的缓存键，保留 settings 等非缓存数据；
+            // qa: 是用户问答历史（资产不是缓存），"清缓存"不应连坐删掉——
+            // 跨视频数量治理由 appendQaHistory 自带上限负责
             const all = await browser.storage.local.get(null);
             const keys = Object.keys(all).filter(k =>
-              k.startsWith('sum:') || k.startsWith('mm:') || k.startsWith('qa:') || k.startsWith('tr:'));
+              k.startsWith('sum:') || k.startsWith('mm:') || k.startsWith('tr:'));
             if (keys.length) await browser.storage.local.remove(keys);
             sendResponse({ ok: true, cleared: keys.length });
             break;

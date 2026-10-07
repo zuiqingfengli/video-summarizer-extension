@@ -1,7 +1,7 @@
 import type { KVStore, TranscriptResult } from './types';
 
 // transcript 双级缓存：SW 内存 Map（热路径同步命中）+ storage.local 持久层。
-// 本地 ASR 转写一条 45 分钟视频要跑几十分钟——SW 被杀后内存 Map 丢失，若
+// 云端 ASR 转写一条长视频要跑几分钟且消耗额度——SW 被杀后内存 Map 丢失，若
 // 「回源」兜底意味着重下音频重跑转写，不可接受；故写穿持久层，SW 重启后
 // loadTranscript 一次 storage 读即恢复。TTL 与 cache.ts 治理口径一致。
 const MAX = 8;

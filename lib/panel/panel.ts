@@ -200,9 +200,13 @@ export class SummaryPanel {
       if (kind === 'md' || kind === 'srt') void this.exportKind(kind);
     });
     p.addEventListener('click', () => { menu.hidden = true; });
-    p.querySelector('.vs-qa-web')!.addEventListener('click', () => {
+    // close() 只拆 DOM、webOn 留在实例上——重建时按实例状态恢复 chip 高亮，
+    // 否则视觉上"关"着、实际仍在联网（状态撒谎，且悄把问题发给 bing.com）
+    const webChip = p.querySelector('.vs-qa-web')!;
+    webChip.classList.toggle('on', this.webOn);
+    webChip.addEventListener('click', () => {
       this.webOn = !this.webOn;
-      p.querySelector('.vs-qa-web')!.classList.toggle('on', this.webOn);
+      webChip.classList.toggle('on', this.webOn);
     });
     p.querySelector('.vs-qa-send')!.addEventListener('click', () => void this.ask());
     p.querySelector<HTMLInputElement>('.vs-qa-input')!.addEventListener('keydown', e => {
@@ -373,8 +377,8 @@ export class SummaryPanel {
   }
 
   // SW 保活：长请求期间每 20s 戳一次 runtime——MV3 下 SW 空闲 ~30s 即被回收，
-  // 本地 ASR 动辄几十分钟，SW 一死响应通道暴毙成「channel closed」裸错。
-  // PING 只负责投喂事件续命，SW 侧廉价应答；请求结束（成/败）即停
+  // 云端 ASR/长视频总结动辄几分钟，SW 一死响应通道暴毙成「channel closed」裸错。
+  // 兜底之一：SW 侧另有 alarms 自续命——页面计时器被后台节流停发时由闹钟顶上
   private sendRequest<T>(msg: any): Promise<T | undefined> {
     const ping = setInterval(() => {
       browser.runtime.sendMessage({ type: 'VS_PING' }).catch(() => {});

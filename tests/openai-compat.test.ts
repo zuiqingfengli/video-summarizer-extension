@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { OpenAICompatProvider } from '../lib/llm/openai-compat';
+import { OpenAICompatProvider, testChatEndpoint } from '../lib/llm/openai-compat';
 
 const cfg = { endpoint: 'https://api.deepseek.com', apiKey: 'k', model: 'deepseek-chat' };
 
@@ -128,5 +128,39 @@ describe('OpenAICompatProvider', () => {
     });
     const p = new OpenAICompatProvider(cfg, fetcher as any);
     expect(await p.complete({ system: '', user: '' })).toBe('S');
+  });
+});
+
+describe('testChatEndpoint（设置页测试连接）', () => {
+  it('200 + choices → 连接成功', async () => {
+    const fetcher = vi.fn(async (url: string, init: any) => {
+      expect(url).toBe('https://api.deepseek.com/chat/completions');
+      expect(JSON.parse(init.body).model).toBe('deepseek-chat');
+      return { ok: true, json: async () => ({ choices: [{ message: { content: 'pong' } }] }) };
+    });
+    expect(await testChatEndpoint(cfg, fetcher as any)).toContain('连接成功');
+  });
+  it('200 但非标准 chat 结构 → 警告响应格式', async () => {
+    const fetcher = vi.fn(async () => ({ ok: true, json: async () => ({ text: 'hi' }) }));
+    expect(await testChatEndpoint(cfg, fetcher as any)).toContain('非标准');
+  });
+  it('401/403 → 密钥无效', async () => {
+    const fetcher = vi.fn(async () => ({ ok: false, status: 401, text: async () => 'bad key' }));
+    await expect(testChatEndpoint(cfg, fetcher as any)).rejects.toThrow('密钥无效');
+  });
+  it('404 → 端点路径或模型不存在', async () => {
+    const fetcher = vi.fn(async () => ({ ok: false, status: 404, text: async () => '' }));
+    await expect(testChatEndpoint(cfg, fetcher as any)).rejects.toThrow('404');
+  });
+  it('402/balance → 余额不足行动提示', async () => {
+    const fetcher = vi.fn(async () => ({ ok: false, status: 402, text: async () => '{"code":30001,"message":"balance is insufficient"}' }));
+    await expect(testChatEndpoint(cfg, fetcher as any)).rejects.toThrow('余额不足');
+  });
+  it('网络层异常 → 无法连接', async () => {
+    const fetcher = vi.fn(async () => { throw new Error('Failed to fetch'); });
+    await expect(testChatEndpoint(cfg, fetcher as any)).rejects.toThrow('无法连接');
+  });
+  it('非法端点地址 → 直接报无效', async () => {
+    await expect(testChatEndpoint({ endpoint: 'notaurl', apiKey: 'k', model: 'm' })).rejects.toThrow('端点地址无效');
   });
 });

@@ -89,13 +89,13 @@ export class GeminiNanoProvider implements LLMProvider {
 let creating: Promise<void> | null = null; // 并发调用去重，避免重复 createDocument 报错
 
 export interface OffscreenSenderOptions {
-  /** offscreen 侧监听器的 target 过滤值；默认 'nano-offscreen'（本地 ASR 用 'asr-offscreen'） */
+  /** offscreen 侧监听器的 target 过滤值；默认 'nano-offscreen'（同文档可挂多个 target 区分业务） */
   target?: string;
   /** 连接类错误（offscreen 监听器尚未就绪）的重试间隔 ms；默认 [50, 100, 200]，即最多重试 3 次 */
   retryDelays?: number[];
   /** 单次消息超时 ms；Nano 端侧推理 + 模型下载较慢，默认 180_000 */
   timeoutMs?: number;
-  /** 超时抛出的错误；默认 Nano 文案，ASR 调用方传自己的 */
+  /** 超时抛出的错误；默认 Nano 文案，其他调用方可传自己的 */
   timeoutError?: () => Error;
   /** 关闭 offscreen document（默认 chrome.offscreen.closeDocument）；超时复位 / 探测清理用 */
   closeDocument?: () => Promise<void>;

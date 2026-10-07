@@ -213,7 +213,7 @@ export async function transcribeWhisper(
     const billing = res.status === 402 || /balance|insufficient_quota|余额|欠费/i.test(detail);
     throw new VideoSummaryError('FETCH_FAILED',
       `语音识别失败 ${res.status}${detail ? `: ${detail}` : ''}`
-      + (billing ? '——账户余额不足：请充值、换免费额度模型，或改用本地识别' : ''));
+      + (billing ? '——账户余额不足：请充值或换免费额度模型' : ''));
   }
   let j: any;
   try {
@@ -286,7 +286,7 @@ export async function testAsrEndpoint(
   }
   if (res.status === 404) throw new Error('端点路径不存在（404）——检查地址是否以 /v1 结尾');
   if (res.status === 402 || /balance|insufficient_quota|余额|欠费/i.test(body)) {
-    throw new Error(`账户余额不足（HTTP ${res.status}）——请充值、换免费额度模型，或改用本地识别${body ? `：${body}` : ''}`);
+    throw new Error(`账户余额不足（HTTP ${res.status}）——请充值或换免费额度模型${body ? `：${body}` : ''}`);
   }
   throw new Error(`HTTP ${res.status}${body ? `：${body}` : ''}`);
 }
@@ -320,44 +320,62 @@ export async function transcribeBilibiliAudio(
   const segments: TranscriptSegment[] = [];
   let language: string | undefined;
   let partial: boolean | undefined, coverageSec: number | undefined;
-  let retriedFine = false;
-  for (let k = 0; k < chunks.length; k++) {
-    progress?.(chunks.length > 1
-      ? { stage: 'asr_chunk', i: k + 1, n: chunks.length }
-      : { stage: 'asr', i: 2, n: 2 });
+  const reportChunk = (done: number) =>
+    progress?.(chunks.length > 1 ? { stage: 'asr_chunk', i: done, n: chunks.length } : { stage: 'asr', i: 2, n: 2 });
+  const merge = (r: { segments: TranscriptSegment[]; language?: string }, offsetSec: number) => {
+    language ||= r.language;
+    for (const s of r.segments) segments.push({ ...s, start: s.start + offsetSec });
+  };
+  // Groq 免费档限 RPM——其端点保串行 + 800ms 间隔防限流；其他端点（SiliconFlow 等）
+  // 3 片并发，长视频转写耗时约缩短到原来的 1/3
+  const groq = /(^|\.)groq\.com/i.test(String(settings.asrEndpoint ?? ''));
+  const CONCURRENCY = groq ? 1 : 3;
+  // 首片单独先跑：text-only 端点（SiliconFlow 只回 {text}，无时间戳）拿到真实响应
+  // 才识别得出——等并发批发出后再发现就来不及改细切了。首片失败沿用"不降级"语义直接抛
+  reportChunk(1);
+  const first = await transcribe(chunks[0].blob);
+  let startAt = 1;
+  // 无时间戳端点（整片收成一条 0 时长段）→ 45 分钟只有一个 0:00 锚点，章节吸附/
+  // 字幕跳转全废。长视频检测到后改细粒度重切——每片起始边界本来就是真实时间
+  if (durationSec >= 300 && !first.segments.some(s => s.duration > 0)) {
     try {
-      const r = await transcribe(chunks[k].blob);
-      language ||= r.language;
-      // 无时间戳端点（整片收成一条 0 时长段）→ 45 分钟只有一个 0:00 锚点，章节吸附/
-      // 字幕跳转全废。长视频检测到后改细粒度重切——每片起始边界本来就是真实时间
-      if (!retriedFine && k === 0 && durationSec >= 300 && !r.segments.some(s => s.duration > 0)) {
-        retriedFine = true;
-        try {
-          const finer = splitFmp4(buf, ASR_FINE_BYTES, durationSec);
-          if (finer.length > chunks.length) { chunks = finer; k = -1; continue; }
-        } catch { /* 细切失败（非 fMP4 等）→ 保留单段结果，文本仍可用 */ }
-      }
-      for (const s of r.segments) segments.push({ ...s, start: s.start + chunks[k].offsetSec });
-    } catch (e) {
-      // 中途分片失败（配额耗尽/网络中断）：已识别部分照常返回降级结果，
-      // 远好于全灭；partial 标记让上层不缓存残缺总结
-      if (k > 0 && segments.length) {
-        partial = true;
-        coverageSec = chunks[k].offsetSec;
-        console.warn(`[vs-asr] 第${k + 1}片转写失败，返回前${Math.round(coverageSec / 60)}分钟部分结果:`, e);
-        break;
-      }
-      throw e;
+      const finer = splitFmp4(buf, ASR_FINE_BYTES, durationSec);
+      if (finer.length > chunks.length) { chunks = finer; startAt = 0; }
+    } catch { /* 细切失败（非 fMP4 等）→ 保留单段结果，文本仍可用 */ }
+  }
+  if (startAt === 1) merge(first, chunks[0].offsetSec); // 重切后旧首片结果作废
+  // 余片按并发批跑；首个失败片即停——只纳入其前缀保证覆盖连续（同批后续成功的丢弃，
+  // 否则转写文本出现空洞、时间轴跳段）
+  let failedAt = -1; let failErr: unknown;
+  for (let i = startAt; i < chunks.length; i += CONCURRENCY) {
+    const batch = chunks.slice(i, i + CONCURRENCY);
+    const settled = await Promise.allSettled(batch.map(c => transcribe(c.blob)));
+    for (let j = 0; j < settled.length; j++) {
+      const r = settled[j];
+      if (r.status === 'fulfilled') merge(r.value, batch[j].offsetSec);
+      else { failedAt = i + j; failErr = r.reason; break; }
     }
-    // Groq 免费档限 RPM——多片串行间隔 800ms，避免触发限流
-    if (k + 1 < chunks.length) await new Promise(r2 => setTimeout(r2, 800));
+    if (failedAt >= 0) break;
+    reportChunk(i + batch.length);
+    if (groq && i + batch.length < chunks.length) await new Promise(r2 => setTimeout(r2, 800));
+  }
+  if (failedAt >= 0) {
+    // 中途分片失败（配额耗尽/网络中断）：已识别部分照常返回降级结果，
+    // 远好于全灭；partial 标记让上层不缓存残缺总结
+    if (segments.length) {
+      partial = true;
+      coverageSec = chunks[failedAt].offsetSec;
+      console.warn(`[vs-asr] 第${failedAt + 1}片转写失败，返回前${Math.round(coverageSec / 60)}分钟部分结果:`, failErr);
+    } else {
+      throw failErr;
+    }
   }
   // 覆盖校验（长视频）：末段字幕终点远低于时长 = 解码静默截断（下全了但只解出开头片段）。
   // 宁可明确报错，不让 LLM 把 30 秒残片当全片写出"纯音乐"式误导总结
   const lastEnd = segments.reduce((m, s) => Math.max(m, s.start + s.duration), 0);
   if (!partial && durationSec >= 300 && lastEnd > 0 && lastEnd < Math.min(90, durationSec * 0.2)) {
     throw new VideoSummaryError('FETCH_FAILED',
-      `仅转写出前 ${Math.round(lastEnd)} 秒（视频约 ${Math.round(durationSec / 60)} 分钟）——音频解码疑似不完整，请重试或改用云端语音识别`);
+      `仅转写出前 ${Math.round(lastEnd)} 秒（视频约 ${Math.round(durationSec / 60)} 分钟）——音频解码疑似不完整，请重试或更换 ASR 端点/模型`);
   }
   // 中度缺失：按真实覆盖标 partial（不缓存残缺、调试行可见）；
   // 抛异常路径的 coverageSec 也校正为末段终点——比失败片偏移更准确

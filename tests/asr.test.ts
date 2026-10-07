@@ -539,6 +539,51 @@ describe('transcribeBilibiliAudio（ASR 兜底集成）', () => {
     expect(t.segments).toHaveLength(1);
     expect(t.segments[0].duration).toBe(300);
   });
+
+  // 3 片夹具：13MB mdat × 3 → 24MB 上限切成 3 片
+  const bigFmp4 = () => {
+    const mdat = 13 * 1024 * 1024;
+    const pairs = Array.from({ length: 3 }, () => [box('moof', 10), box('mdat', mdat)]).flat();
+    return concat(box('ftyp', 100), box('moov', 200), ...pairs);
+  };
+  const bigFetcher = () => vi.fn(async (url: any) => {
+    const u = String(url);
+    if (u.includes('/web-interface/view')) return viewStub(1) as any;
+    if (u.includes('/playurl')) return playurlJson([{ bandwidth: 1, baseUrl: 'https://x/m.m4a' }], { timelength: 120_000 }) as any;
+    if (u === 'https://x/m.m4a') return { ok: true, blob: async () => new Blob([bigFmp4()]) } as any;
+    throw new Error('unexpected ' + u);
+  });
+  // 转写计时器：记录并发峰值，验证批并发/串行行为
+  const concurrencyProbe = () => {
+    let inFlight = 0, maxConcurrent = 0;
+    const transcribe = vi.fn(async () => {
+      inFlight++; maxConcurrent = Math.max(maxConcurrent, inFlight);
+      await new Promise(r => setTimeout(r, 5));
+      inFlight--;
+      return { segments: [{ start: 0, duration: 10, text: 'x' }] };
+    });
+    return { transcribe, max: () => maxConcurrent };
+  };
+
+  it('非 Groq 端点：分片并发转写（吞吐优先）且输出顺序不乱', async () => {
+    const { transcribe, max } = concurrencyProbe();
+    const t = await transcribeBilibiliAudio('BV1', 1,
+      { asrEndpoint: 'https://api.siliconflow.cn/v1', asrApiKey: 'k', asrModel: 'm' },
+      bigFetcher() as any, undefined, undefined, undefined, transcribe);
+    expect(t.segments).toHaveLength(3);
+    expect(max()).toBeGreaterThan(1); // 并发批生效
+    expect(t.segments[0].start).toBe(0);
+    expect(t.segments[1].start).toBeGreaterThan(0); // 顺序合并 + offset 叠加
+    expect(t.segments[2].start).toBeGreaterThan(t.segments[1].start);
+  });
+
+  it('Groq 端点：保串行（RPM 限流保护）', async () => {
+    const { transcribe, max } = concurrencyProbe();
+    await transcribeBilibiliAudio('BV1', 1,
+      { asrEndpoint: 'https://api.groq.com/openai/v1', asrApiKey: 'k', asrModel: 'm' },
+      bigFetcher() as any, undefined, undefined, undefined, transcribe);
+    expect(max()).toBe(1); // 串行 + 间隔限速
+  }, 10_000); // Groq 路径两片间 800ms 真实间隔
 });
 
 describe('defaultFetchTranscript：NO_CAPTIONS → ASR 兜底', () => {

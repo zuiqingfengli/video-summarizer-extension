@@ -58,6 +58,10 @@ button.ghost:hover{background:var(--hover);opacity:1}
 <label>Endpoint <input id="endpoint" type="text" placeholder="https://api.deepseek.com"><span class="hint" data-i18n="hintEndpoint"></span></label>
 <label>API Key <input id="apiKey" type="password" placeholder="sk-..."><span class="hint" data-i18n="hintApiKey"></span></label>
 <label><span data-i18n="labelModel"></span> <input id="model" type="text" placeholder="deepseek-chat"></label>
+<div class="btnrow" style="margin-top:12px">
+<button id="llmTest" type="button" class="ghost" data-i18n="btnTestLlm"></button>
+<span id="llmTestResult" class="hint"></span>
+</div>
 </fieldset>
 <fieldset><legend data-i18n="optPrefs"></legend>
 <label><span data-i18n="labelLang"></span>

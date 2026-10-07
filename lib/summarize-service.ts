@@ -121,6 +121,10 @@ const CACHE_SV = 5;
 const cacheTrusted = (hit: CacheMeta | null, source: string) =>
   !!hit?._vid && (source !== 'bilibili' || hit._sv === CACHE_SV);
 
+// Nano 兜底产物的缓存键——总结写读路径都要查（导出/分享不区分生成者）
+const nanoSumKey = (source: string, vid: string, settings: Settings) =>
+  cacheKey({ source, videoId: vid, provider: 'nano', model: 'nano', lang: settings.summaryLanguage });
+
 export async function handleSummarize(req: SummarizeRequest, deps?: Partial<Deps>, progress?: ProgressReporter): Promise<SummarizeResponse> {
   const d = buildDeps(deps);
   try {
@@ -141,6 +145,18 @@ export async function handleSummarize(req: SummarizeRequest, deps?: Partial<Deps
       else if (hit) return { ok: true, summary: hit, title: req.title ?? hit._title, debug: `cache:${key}`, fromCache: true };
     }
     const provider = await d.resolveProvider(settings);
+    // 实际 provider 可能 ≠ hint 推导（auto 模式 BYOK 当机→Nano 兜底）——写入键锚定
+    // 真实生成者：Nano 产的进 nano 键而非 byok 键，否则 BYOK 恢复后仍命中键下的
+    // 低质量结果无法自愈。若此前兜底已写过 nano 键，此处直接复用不重复生成
+    const writeKey = provider.id === 'nano'
+      ? cacheKey({ source: req.source, videoId: vid, provider: 'nano', model: 'nano', lang: settings.summaryLanguage })
+      : key;
+    if (!req.regenerate && writeKey !== key) {
+      const alt = await getCached<Summary & CacheMeta>(writeKey, d.storage);
+      if (alt && cacheTrusted(alt, req.source)) {
+        return { ok: true, summary: alt, title: req.title ?? alt._title, debug: `cache:${writeKey}`, fromCache: true };
+      }
+    }
     progress?.({ stage: 'transcript' });
     const transcript = await d.fetchTranscript(req, settings, progress, d.fetchAudio);
     const summary = await summarizeTranscript(provider, transcript, settings.summaryLanguage, {}, {
@@ -158,7 +174,7 @@ export async function handleSummarize(req: SummarizeRequest, deps?: Partial<Deps
     const title = transcript.title || req.title;
     if (!summary.rawText && !transcript.partial) {
       // 顺带写展示元数据：历史页按 _title/_url 渲染，不从键反推
-      await setCached(key, {
+      await setCached(writeKey, {
         ...summary, _title: title, _source: req.source, _vid: vid,
         _url: videoUrl(req.source, req.videoId, req.p), _sv: CACHE_SV,
       }, d.storage).catch(() => {});
@@ -214,21 +230,40 @@ export async function handleAsk(req: AskRequest, deps?: Partial<Deps>): Promise<
     if (context.length > QA_CONTEXT_MAX) {
       context = context.slice(0, QA_CONTEXT_MAX) + TRUNCATED_MARK[settings.summaryLanguage];
     }
-    const provider = await d.resolveProvider(settings);
-    const answer = await provider.complete(buildQaPrompt(context, req.question, settings.summaryLanguage, sources));
-    // QA 历史持久化（仅成功回答）：面板重开可回放——竞品拿来当卖点，成本一行
-    // 键用 transcriptKey（含 source 前缀）；cid 用 transcript.resolvedCid 规范化——
-    // 页面侧 cid 提取抖动（有/无）会产生不同键形，写读必须锚定同一权威值
-    // 必须 await：sendResponse 后 SW 可能被挂起，游离 promise 里的写入会丢
+    // QA 历史键（写读共用）：cid 用 transcript.resolvedCid 规范化——页面侧 cid
+    // 提取抖动（有/无）会产生不同键形，写读必须锚定同一权威值
     const canonicalCid = req.source === 'bilibili' ? (transcript.resolvedCid ?? req.cid) : req.cid;
-    await appendQaHistory(d.storage, `qa:${transcriptKey(req.source, req.videoId, canonicalCid, req.p)}`, req.question.trim(), answer, sources);
+    const qaKey = `qa:${transcriptKey(req.source, req.videoId, canonicalCid, req.p)}`;
+    // 多轮上下文：最近几轮问答注入 prompt——「为什么」「展开说说」类追问才有前情
+    const history = await recentQa(d.storage, qaKey);
+    const provider = await d.resolveProvider(settings);
+    const answer = await provider.complete(buildQaPrompt(context, req.question, settings.summaryLanguage, { sources, history }));
+    // QA 历史持久化（仅成功回答）：面板重开可回放——竞品拿来当卖点，成本一行
+    // 必须 await：sendResponse 后 SW 可能被挂起，游离 promise 里的写入会丢
+    await appendQaHistory(d.storage, qaKey, req.question.trim(), answer, sources);
     return { ok: true, answer, sources };
   } catch (e: any) {
     return errorResult(e);
   }
 }
 
-const QA_HISTORY_MAX = 50; // 单视频问答历史上限，防爆 storage.local 配额
+const QA_HISTORY_MAX = 50;    // 单视频问答历史上限，防爆 storage.local 配额
+const QA_VIDEOS_MAX = 80;     // 有问答历史的视频数上限——qa: 已移出缓存清理口径，另设闸防跨视频堆积
+const QA_CTX_MAX = 4;         // 注入 prompt 的历史轮数（再多浪费 context 收益递减）
+const qaPruneAt = new WeakMap<KVStore, number>(); // 治理节流：60s 内最多全扫一次
+
+// 多轮上下文：读本视频最近 N 轮问答。截断长度控制 context 膨胀——
+// 历史是辅助指代消解，不该喧宾夺主
+async function recentQa(storage: KVStore, key: string): Promise<{ q: string; a: string }[]> {
+  try {
+    const rec = (await storage.get(key))?.[key] as { entries?: { q?: string; a?: string }[] } | undefined;
+    const entries = Array.isArray(rec?.entries) ? rec!.entries! : [];
+    return entries.slice(-QA_CTX_MAX)
+      .map(e => ({ q: String(e?.q ?? '').slice(0, 200), a: String(e?.a ?? '').slice(0, 400) }))
+      .filter(e => e.q && e.a);
+  } catch { return []; }
+}
+
 async function appendQaHistory(storage: KVStore, key: string, q: string, a: string, s?: SearchHit[]) {
   try {
     const rec = (await storage.get(key))?.[key] as { entries?: { q: string; a: string; t: number; s?: SearchHit[] }[] } | undefined;
@@ -236,6 +271,19 @@ async function appendQaHistory(storage: KVStore, key: string, q: string, a: stri
     entries.push({ q, a, t: Date.now(), ...(s?.length ? { s } : {}) });
     if (entries.length > QA_HISTORY_MAX) entries.splice(0, entries.length - QA_HISTORY_MAX);
     await storage.set({ [key]: { entries, _cachedAt: Date.now() } });
+    // 顺带节流治理：qa: 不属于"缓存"（CLEAR_CACHE 已摘出），跨视频数量另设上限，
+    // 超限删最旧记录——60s 节流避免每次问答都全表扫描
+    const now = Date.now();
+    if (now - (qaPruneAt.get(storage) ?? 0) > 60_000) {
+      qaPruneAt.set(storage, now);
+      const all = await storage.get(null);
+      const recs = Object.entries(all)
+        .filter(([k, v]) => k.startsWith('qa:') && typeof (v as any)?._cachedAt === 'number');
+      if (recs.length > QA_VIDEOS_MAX) {
+        recs.sort((a2, b2) => (b2[1] as any)._cachedAt - (a2[1] as any)._cachedAt);
+        await storage.remove(recs.slice(QA_VIDEOS_MAX).map(([k]) => k)).catch(() => {});
+      }
+    }
   } catch { /* 历史写入失败不影响问答结果 */ }
 }
 
@@ -356,11 +404,20 @@ export async function handleMindmap(req: MindmapRequest, deps?: Partial<Deps>): 
       context = context.slice(0, QA_CONTEXT_MAX) + TRUNCATED_MARK[lang];
     }
     const provider = await d.resolveProvider(settings);
+    // 与总结同口径：写键锚定实际 provider——Nano 兜底产物进 nano 键，
+    // 不钉死在 hint 推导的 byok 键下；若 Nano 键已有可信条目直接复用
+    const writeKey = provider.id === 'nano'
+      ? cacheKey({ source: req.source, videoId: vid, provider: 'nano', model: 'nano', lang }, 'mm')
+      : key;
+    if (writeKey !== key) {
+      const alt = await getCached<MindmapNode & CacheMeta>(writeKey, d.storage);
+      if (alt && cacheTrusted(alt, req.source)) return { ok: true, mindmap: alt, fromCache: true };
+    }
     const mindmap = await generateMindmap(provider, context, lang);
     // setCached 失败不应把成功结果变成报错；顺带写展示元数据供历史页。
     // 与总结同策略：ASR 部分转写产的导图不缓存——重试应拿全量而非命中残缺
     if (!transcript.partial) {
-      await setCached(key, { ...mindmap, ...mmMeta }, d.storage).catch(() => {});
+      await setCached(writeKey, { ...mindmap, ...mmMeta }, d.storage).catch(() => {});
     }
     return { ok: true, mindmap };
   } catch (e: any) {
@@ -405,7 +462,11 @@ export async function handleExport(req: ExportRequest, deps?: Partial<Deps>): Pr
       source: req.source, videoId: vid,
       provider: hint.provider, model: hint.model, lang: settings.summaryLanguage,
     });
-    const summary = await getCached<Summary & CacheMeta>(key, d.storage);
+    let summary = await getCached<Summary & CacheMeta>(key, d.storage);
+    // auto 下 BYOK 失效时总结实际写在 nano 键——导出不区分键形，两键都查
+    if (!summary && key !== nanoSumKey(req.source, vid, settings)) {
+      summary = await getCached<Summary & CacheMeta>(nanoSumKey(req.source, vid, settings), d.storage);
+    }
     // 无 _vid/_sv 元数据的旧缓存不可信（可能串P），要求重新生成
     if (!cacheTrusted(summary, req.source)) return { ok: false, code: 'FETCH_FAILED', message: '请先生成总结' };
     const url = summary!._url || videoUrl(req.source, req.videoId, req.p);
@@ -436,7 +497,11 @@ export async function handleShare(req: ShareRequest, deps?: Partial<Deps>): Prom
       source: req.source, videoId: vid,
       provider: hint.provider, model: hint.model, lang: settings.summaryLanguage,
     });
-    const summary = await getCached<Summary & CacheMeta>(key, d.storage);
+    let summary = await getCached<Summary & CacheMeta>(key, d.storage);
+    // 同导出：Nano 兜底产的总结写 nano 键，分享路径也两键都查
+    if (!summary && key !== nanoSumKey(req.source, vid, settings)) {
+      summary = await getCached<Summary & CacheMeta>(nanoSumKey(req.source, vid, settings), d.storage);
+    }
     if (!cacheTrusted(summary, req.source)) return { ok: false, code: 'FETCH_FAILED', message: '请先生成总结' };
     const url = summary!._url || videoUrl(req.source, req.videoId, req.p);
     const title = req.title || summary!._title || req.videoId;

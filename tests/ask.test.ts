@@ -110,4 +110,35 @@ describe('handleAsk', () => {
     const r = await handleAsk({ source: 'youtube', videoId: 'v1', question: 'q' }, d);
     expect(r).toMatchObject({ ok: false, code: 'NO_CAPTIONS' });
   });
+  it('历史问答注入 prompt——多轮追问有上下文', async () => {
+    const storage = fakeStorage();
+    await storage.set({
+      'qa:youtube:v1': { entries: [
+        { q: 'UP主去哪了', a: '肯尼亚', t: 1 },
+        { q: '去干嘛', a: '看二手市场', t: 2 },
+      ], _cachedAt: Date.now() },
+    });
+    let seen: Prompt | undefined;
+    const d = deps({ storage, resolveProvider: async () => qaProvider('a', p => { seen = p; }) });
+    const r = await handleAsk({ source: 'youtube', videoId: 'v1', question: '那边生意好做吗' }, d);
+    expect(r.ok).toBe(true);
+    expect(seen?.user).toContain('此前的问答记录');
+    expect(seen?.user).toContain('UP主去哪了');
+    expect(seen?.user).toContain('肯尼亚');
+    // 当前问题仍是最后一条、且不与历史重复
+    expect(seen?.user).toContain('那边生意好做吗');
+  });
+  it('历史轮数超上限只取最近几轮，且本轮不进历史 prompt', async () => {
+    const storage = fakeStorage();
+    const entries = Array.from({ length: 8 }, (_, i) => ({ q: `旧问${i}`, a: `旧答${i}`, t: i }));
+    await storage.set({ 'qa:youtube:v1': { entries, _cachedAt: Date.now() } });
+    let seen: Prompt | undefined;
+    const d = deps({ storage, resolveProvider: async () => qaProvider('a', p => { seen = p; }) });
+    await handleAsk({ source: 'youtube', videoId: 'v1', question: '本轮问题' }, d);
+    expect(seen?.user).not.toContain('旧问0'); // 超过 4 轮上限——最早的被丢弃
+    expect(seen?.user).toContain('旧问7');
+    // 本轮问题只出现在"用户问题"位，不应在历史块里复写一遍
+    const histPart = seen!.user.split('用户问题')[0];
+    expect(histPart).not.toContain('本轮问题');
+  });
 });

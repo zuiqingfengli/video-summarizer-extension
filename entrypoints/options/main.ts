@@ -1,6 +1,7 @@
 import { browser } from 'wxt/browser';
 import { DEFAULT_SETTINGS, endpointOrigin, ensureEndpointPermission } from '../../lib/settings';
 import { testAsrEndpoint } from '../../lib/asr/bilibili';
+import { testChatEndpoint } from '../../lib/llm/openai-compat';
 import { deleteHistoryEntry, listHistory } from '../../lib/history';
 import { t } from '../../lib/i18n';
 import type { Settings } from '../../lib/types';
@@ -71,6 +72,30 @@ $('asrTest').addEventListener('click', async () => {
     // host 权限申请要在用户手势里——此处就是
     await ensureEndpointPermission(asrEndpoint);
     out.textContent = await testAsrEndpoint({ asrEndpoint, asrApiKey, asrModel });
+    out.style.color = 'var(--ok)';
+  } catch (e) {
+    out.style.color = 'var(--err)';
+    out.textContent = String((e as Error)?.message ?? e);
+  } finally {
+    btn.disabled = false;
+  }
+});
+// —— LLM「测试当前配置」——与 ASR 测试同款：表单值即发即测（未保存也生效），
+// host 权限申请在用户手势里完成
+$('llmTest').addEventListener('click', async () => {
+  const btn = $('llmTest') as unknown as HTMLButtonElement;
+  const out = $('llmTestResult');
+  btn.disabled = true;
+  out.style.color = '';
+  out.textContent = t('asrTesting');
+  try {
+    const endpoint = $('endpoint').value.trim();
+    const apiKey = $('apiKey').value.trim();
+    const model = $('model').value.trim();
+    if (!endpoint || !apiKey || !model) throw new Error(t('asrTestNeedCfg'));
+    if (!endpointOrigin(endpoint)) throw new Error(t('errEndpoint'));
+    await ensureEndpointPermission(endpoint);
+    out.textContent = await testChatEndpoint({ endpoint, apiKey, model });
     out.style.color = 'var(--ok)';
   } catch (e) {
     out.style.color = 'var(--err)';

@@ -105,3 +105,47 @@ export class OpenAICompatProvider implements LLMProvider {
     return out;
   }
 }
+
+// 设置页「测试连接」：发一个极小的 chat/completions（"ping"→1 token）。
+// 200 = 端点/密钥/模型三件套全通（内容无关紧要）；状态码分类成可行动结论，
+// 与 ASR 测试同一套口径
+export async function testChatEndpoint(
+  cfg: { endpoint: string; apiKey: string; model: string },
+  fetcher: typeof fetch = fetch,
+): Promise<string> {
+  const url = `${String(cfg.endpoint ?? '').replace(/\/+$/, '')}/chat/completions`;
+  const host = (() => { try { return new URL(url).host; } catch { return ''; } })();
+  if (!host) throw new Error('端点地址无效');
+  let res: Response;
+  try {
+    res = await fetcher(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${cfg.apiKey}` },
+      body: JSON.stringify({
+        model: cfg.model, temperature: 0, max_tokens: 1, stream: false,
+        messages: [{ role: 'user', content: 'ping' }],
+      }),
+      signal: AbortSignal.timeout(30_000),
+    });
+  } catch (e) {
+    throw new Error(`无法连接 ${host}（${String((e as Error)?.message ?? e).slice(0, 80)}）——检查端点地址/代理/权限`);
+  }
+  if (res.ok) {
+    let j: any = null;
+    try { j = await res.json(); } catch { /* 200 但非 JSON——按结构异常报 */ }
+    return Array.isArray(j?.choices)
+      ? `连接成功——${host} 端点/密钥/模型可用`
+      : `已连通但响应非标准 chat/completions 格式（${host}）——确认端点兼容 OpenAI 协议`;
+  }
+  const body = (await res.text().catch(() => '')).slice(0, 160);
+  if (res.status === 401 || res.status === 403) {
+    throw new Error(`密钥无效或无权限（HTTP ${res.status}）${body ? `：${body}` : ''}`);
+  }
+  if (res.status === 404) {
+    throw new Error('端点路径或模型不存在（404）——检查地址是否以 /v1 结尾、模型名是否正确');
+  }
+  if (res.status === 402 || /balance|insufficient_quota|余额|欠费/i.test(body)) {
+    throw new Error(`账户余额不足（HTTP ${res.status}）——请充值或换免费额度模型${body ? `：${body}` : ''}`);
+  }
+  throw new Error(`HTTP ${res.status}${body ? `：${body}` : ''}`);
+}
