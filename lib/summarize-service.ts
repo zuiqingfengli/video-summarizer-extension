@@ -10,6 +10,7 @@ import { transcribeBilibiliAudio } from './asr/bilibili';
 import { summarizeTranscript } from './summarize';
 import { formatSegments } from './summarize/transcript';
 import { buildQaPrompt } from './summarize/qa-prompt';
+import { searchBing, buildSearchQuery, type SearchHit } from './web-search';
 import { generateMindmap } from './summarize/mindmap';
 import { buildMarkdown, buildSrt, exportFilename } from './export';
 import { shareSummaryToTelegraph } from './share';
@@ -176,9 +177,10 @@ export async function handleSummarize(req: SummarizeRequest, deps?: Partial<Deps
 export interface AskRequest extends VideoRef {
   tracks?: CaptionTrack[];
   question: string;
+  web?: boolean; // 面板「联网」开关：先搜 Bing 再把结果编号注入问答 prompt
 }
 export type AskResponse =
-  | { ok: true; answer: string }
+  | { ok: true; answer: string; sources?: SearchHit[] }
   | { ok: false; code: string; message: string };
 
 // 超过此长度不再把全量字幕塞进 context（P2 简化：截断而非 chunk 检索）
@@ -193,6 +195,11 @@ export async function handleAsk(req: AskRequest, deps?: Partial<Deps>): Promise<
   try {
     req = await d.canonicalize(req);
     const settings = await d.getSettings();
+    // 联网开关：与字幕加载并行——搜索失败/无结果静默退化为纯字幕问答，不阻塞回答。
+    // 查询用 req.title（页面标题）而非 transcript.title——store 命中前就需要它
+    const searchP = req.web
+      ? searchBing(buildSearchQuery(req.question, req.title), settings.summaryLanguage).catch(() => [] as SearchHit[])
+      : null;
     // store miss 时用请求携带的 payload（source/videoId/cid/tracks）回源——SW 重启后自动恢复
     const key = transcriptKey(req.source, req.videoId, req.cid, req.p);
     let transcript = await loadTranscript(key, d.storage, { videoId: req.videoId, cid: req.cid });
@@ -202,37 +209,38 @@ export async function handleAsk(req: AskRequest, deps?: Partial<Deps>): Promise<
       if (transcript.segments.length) putTranscriptFor(req.source, req, transcript, d.storage);
     }
     if (!transcript.segments.length) throw new VideoSummaryError('NO_CAPTIONS', '字幕内容为空');
+    const sources = searchP ? await searchP : [];
     let context = formatSegments(transcript.segments);
     if (context.length > QA_CONTEXT_MAX) {
       context = context.slice(0, QA_CONTEXT_MAX) + TRUNCATED_MARK[settings.summaryLanguage];
     }
     const provider = await d.resolveProvider(settings);
-    const answer = await provider.complete(buildQaPrompt(context, req.question, settings.summaryLanguage));
+    const answer = await provider.complete(buildQaPrompt(context, req.question, settings.summaryLanguage, sources));
     // QA 历史持久化（仅成功回答）：面板重开可回放——竞品拿来当卖点，成本一行
     // 键用 transcriptKey（含 source 前缀）；cid 用 transcript.resolvedCid 规范化——
     // 页面侧 cid 提取抖动（有/无）会产生不同键形，写读必须锚定同一权威值
     // 必须 await：sendResponse 后 SW 可能被挂起，游离 promise 里的写入会丢
     const canonicalCid = req.source === 'bilibili' ? (transcript.resolvedCid ?? req.cid) : req.cid;
-    await appendQaHistory(d.storage, `qa:${transcriptKey(req.source, req.videoId, canonicalCid, req.p)}`, req.question.trim(), answer);
-    return { ok: true, answer };
+    await appendQaHistory(d.storage, `qa:${transcriptKey(req.source, req.videoId, canonicalCid, req.p)}`, req.question.trim(), answer, sources);
+    return { ok: true, answer, sources };
   } catch (e: any) {
     return errorResult(e);
   }
 }
 
 const QA_HISTORY_MAX = 50; // 单视频问答历史上限，防爆 storage.local 配额
-async function appendQaHistory(storage: KVStore, key: string, q: string, a: string) {
+async function appendQaHistory(storage: KVStore, key: string, q: string, a: string, s?: SearchHit[]) {
   try {
-    const rec = (await storage.get(key))?.[key] as { entries?: { q: string; a: string; t: number }[] } | undefined;
+    const rec = (await storage.get(key))?.[key] as { entries?: { q: string; a: string; t: number; s?: SearchHit[] }[] } | undefined;
     const entries = Array.isArray(rec?.entries) ? rec!.entries! : [];
-    entries.push({ q, a, t: Date.now() });
+    entries.push({ q, a, t: Date.now(), ...(s?.length ? { s } : {}) });
     if (entries.length > QA_HISTORY_MAX) entries.splice(0, entries.length - QA_HISTORY_MAX);
     await storage.set({ [key]: { entries, _cachedAt: Date.now() } });
   } catch { /* 历史写入失败不影响问答结果 */ }
 }
 
 export type QaHistoryResponse =
-  | { ok: true; entries: { q: string; a: string }[] }
+  | { ok: true; entries: { q: string; a: string; s?: SearchHit[] }[] }
   | { ok: false; code: string; message: string };
 
 // 面板问答 tab 首次激活时回放历史。
@@ -258,7 +266,14 @@ export async function handleGetQaHistory(req: VideoRef, deps?: Partial<Deps>): P
       } catch { /* 解析失败就当无历史 */ }
     }
     const entries = Array.isArray(rec?.entries) ? rec.entries : [];
-    return { ok: true, entries: entries.map((e: any) => ({ q: String(e?.q ?? ''), a: String(e?.a ?? '') })).filter((e: any) => e.q || e.a) };
+    // 历史里的 sources 也是外部内容——回放前过滤到 http(s) 链接才下发给面板渲染
+    const cleanSrc = (e: any): SearchHit[] | undefined => {
+      if (!Array.isArray(e?.s)) return undefined;
+      const s = e.s.filter((x: any) => x && typeof x.title === 'string' && /^https?:/i.test(String(x.url ?? '')))
+        .map((x: any) => ({ title: String(x.title).slice(0, 200), url: String(x.url), snippet: String(x.snippet ?? '').slice(0, 300) }));
+      return s.length ? s : undefined;
+    };
+    return { ok: true, entries: entries.map((e: any) => ({ q: String(e?.q ?? ''), a: String(e?.a ?? ''), s: cleanSrc(e) })).filter((e: any) => e.q || e.a) };
   } catch (e: any) {
     return errorResult(e);
   }

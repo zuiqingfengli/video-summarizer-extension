@@ -5,6 +5,7 @@ import type { AskResponse, ExportResponse, MindmapResponse, QaHistoryResponse, S
 import type { CaptionTrack } from '../extractors/youtube';
 import type { ProgressInfo, TranscriptSegment } from '../types';
 import { fmtTs } from '../summarize/transcript';
+import type { SearchHit } from '../web-search';
 
 type SettingsResponse = { ok?: boolean; settings?: { panelDefaultOpen?: boolean; autoSummarize?: boolean } };
 
@@ -67,6 +68,12 @@ const CSS = `
 .vs-qa-send{flex:none;width:32px;height:32px;display:flex;align-items:center;justify-content:center;border:0;border-radius:8px;background:var(--accent);color:#fff;cursor:pointer}
 .vs-qa-send:disabled{opacity:.5;cursor:default}
 .vs-qa-send svg{width:15px;height:15px}
+.vs-qa-web{flex:none;align-self:center;padding:5px 8px;border:1px solid var(--border);border-radius:8px;background:transparent;color:var(--muted);font:inherit;font-size:12px;cursor:pointer;transition:color .15s,border-color .15s}
+.vs-qa-web.on{color:var(--accent);border-color:var(--accent);background:var(--chipbg);font-weight:600}
+.vs-qa-src{margin-top:8px;padding-top:6px;border-top:1px dashed var(--border)}
+.vs-qa-src-t{display:block;color:var(--muted);font-size:11px;margin-bottom:2px}
+.vs-qa-src a{display:block;color:var(--accent);text-decoration:none;font-size:12px;line-height:1.8;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.vs-qa-src a:hover{text-decoration:underline}
 .vs-qa-item{margin:0 0 10px;padding:10px 12px;background:var(--card);border-radius:10px}
 .vs-qa-q{margin:0 0 6px;font-weight:600}
 .vs-qa-a{margin:0;white-space:pre-wrap;overflow-wrap:anywhere;color:var(--fg)}
@@ -108,6 +115,7 @@ export class SummaryPanel {
   private mmInFlight = false;    // MINDMAP 在飞
   private expInFlight = false;   // EXPORT 在飞
   private qaInFlight = false;    // ASK_VIDEO 在飞
+  private webOn = false;         // 问答「联网」chip 状态（面板生命周期内记忆）
   private destroyed = false;
   private tracks: CaptionTrack[] = [];
   private mmLoaded = false;      // 导图已生成过——tab 重复切换不重发请求
@@ -167,7 +175,7 @@ export class SummaryPanel {
     p.innerHTML = `<div class="vs-head"><span>${t('extName')}</span><span class="vs-head-btns"><button class="vs-ibtn vs-settings" title="${t('btnSettings')}">${ICON.gear}</button><button class="vs-ibtn vs-close" title="${t('btnClose')}">${ICON.close}</button></span></div>
       <div class="vs-tabs"><button class="vs-tab active" data-tab="summary">${t('tabSummary')}</button><button class="vs-tab" data-tab="mm">${t('tabMm')}</button><button class="vs-tab" data-tab="cc">${t('tabCc')}</button><button class="vs-tab" data-tab="qa">${t('tabQa')}</button></div>
       <div class="vs-body"><div class="vs-summary-view"></div><div class="vs-mindmap-view" hidden></div><div class="vs-cc-view" hidden><input class="vs-cc-search" placeholder="${t('ccSearchPlaceholder')}"/><div class="vs-cc-list"></div></div><div class="vs-qa-view" hidden><div class="vs-qa-list"></div><p class="vs-qa-empty">${t('qaEmpty')}</p></div></div>
-      <div class="vs-qa" hidden><input class="vs-qa-input" placeholder="${t('qaPlaceholder')}"/><button class="vs-qa-send" title="${t('btnAsk')}">${ICON.send}</button></div>
+      <div class="vs-qa" hidden><input class="vs-qa-input" placeholder="${t('qaPlaceholder')}"/><button class="vs-qa-web" title="${t('qaWebHint')}">${t('qaWebToggle')}</button><button class="vs-qa-send" title="${t('btnAsk')}">${ICON.send}</button></div>
       <div class="vs-actions"><select class="vs-track" hidden></select><div class="vs-tools"><button class="vs-ibtn vs-regen" title="${t('btnRegen')}">${ICON.regen}</button><span class="vs-menu-wrap"><button class="vs-ibtn vs-exp" title="${t('btnExport')}">${ICON.download}</button><span class="vs-menu" hidden><button data-kind="md">${t('exportMd')}</button><button data-kind="srt">${t('exportSrt')}</button></span></span><button class="vs-ibtn vs-copy-md" title="${t('btnCopyMd')}">${ICON.copy}</button><button class="vs-ibtn vs-share" title="${t('btnShare')}">${ICON.share}</button></div></div>`;
     this.shadow.appendChild(p);
     p.querySelector('.vs-close')!.addEventListener('click', () => this.close());
@@ -192,6 +200,10 @@ export class SummaryPanel {
       if (kind === 'md' || kind === 'srt') void this.exportKind(kind);
     });
     p.addEventListener('click', () => { menu.hidden = true; });
+    p.querySelector('.vs-qa-web')!.addEventListener('click', () => {
+      this.webOn = !this.webOn;
+      p.querySelector('.vs-qa-web')!.classList.toggle('on', this.webOn);
+    });
     p.querySelector('.vs-qa-send')!.addEventListener('click', () => void this.ask());
     p.querySelector<HTMLInputElement>('.vs-qa-input')!.addEventListener('keydown', e => {
       // isComposing：中文输入法组词中按 Enter 是上屏候选词，不应触发提交
@@ -526,12 +538,12 @@ export class SummaryPanel {
       const list = this.qaList();
       if (!list) return;
       this.qaView()?.querySelector('.vs-qa-empty')?.remove();
-      for (const e of res.entries) this.renderQaItem(list, e.q, e.a);
+      for (const e of res.entries) this.renderQaItem(list, e.q, e.a, e.s);
       list.lastElementChild?.scrollIntoView({ block: 'nearest' });
     } catch { /* 历史回放失败静默：不阻塞新提问 */ }
   }
 
-  private renderQaItem(list: HTMLElement, q: string, a: string) {
+  private renderQaItem(list: HTMLElement, q: string, a: string, sources?: SearchHit[]) {
     const item = document.createElement('div');
     item.className = 'vs-qa-item';
     const qp = document.createElement('p');
@@ -541,7 +553,29 @@ export class SummaryPanel {
     ap.className = 'vs-qa-a';
     ap.textContent = a;
     item.append(qp, ap);
+    if (sources?.length) this.renderQaSources(item, sources);
     list.appendChild(item);
+  }
+
+  // 来源列表：DOM 构建（不 innerHTML）+ http(s) 白名单——搜索结果是不可信外部内容
+  private renderQaSources(item: HTMLElement, sources: SearchHit[]) {
+    const box = document.createElement('div');
+    box.className = 'vs-qa-src';
+    const label = document.createElement('span');
+    label.className = 'vs-qa-src-t';
+    label.textContent = t('qaSources');
+    box.appendChild(label);
+    for (const s of sources.slice(0, 5)) {
+      if (!/^https?:/i.test(String(s?.url ?? ''))) continue;
+      const a = document.createElement('a');
+      a.href = s.url;
+      a.target = '_blank';
+      a.rel = 'noopener noreferrer';
+      a.textContent = `[${box.querySelectorAll('a').length + 1}] ${s.title || s.url}`;
+      a.title = s.url;
+      box.appendChild(a);
+    }
+    if (box.querySelector('a')) item.appendChild(box);
   }
 
   private async exportKind(kind: 'md' | 'srt') {
@@ -708,7 +742,7 @@ export class SummaryPanel {
     this.qaView()?.querySelector('.vs-qa-empty')?.remove();
     const item = document.createElement('div');
     item.className = 'vs-qa-item';
-    item.innerHTML = `<p class="vs-qa-q">${escapeHtml(q)}</p><p class="vs-qa-a">${t('qaThinking')}</p>`;
+    item.innerHTML = `<p class="vs-qa-q">${escapeHtml(q)}</p><p class="vs-qa-a">${t(this.webOn ? 'qaThinkingWeb' : 'qaThinking')}</p>`;
     list.appendChild(item);
     item.scrollIntoView({ block: 'nearest' });
     await this.sendQuestion(q, item);
@@ -723,7 +757,7 @@ export class SummaryPanel {
   private async sendQuestion(q: string, item: HTMLElement) {
     try {
       const payload = await this.getPayload(this.pickedTrack());
-      const res = await this.sendRequest<AskResponse>({ type: 'ASK_VIDEO', question: q, ...payload });
+      const res = await this.sendRequest<AskResponse>({ type: 'ASK_VIDEO', question: q, web: this.webOn || undefined, ...payload });
       // item.isConnected：等待期间面板被关/视图被清则结果无处安放，丢弃
       if (this.destroyed || !item.isConnected) return;
       const a = item.querySelector<HTMLElement>('.vs-qa-a');
@@ -731,6 +765,8 @@ export class SummaryPanel {
       if (res?.ok) {
         a.classList.remove('vs-err');
         a.textContent = res.answer; // P2 纯文本展示（pre-wrap），不引 markdown 库
+        item.querySelector('.vs-qa-src')?.remove();
+        if (res.sources?.length) this.renderQaSources(item, res.sources);
       } else {
         a.classList.add('vs-err');
         a.textContent = errText(res);
@@ -761,7 +797,8 @@ export class SummaryPanel {
     btn.addEventListener('click', () => {
       if (this.destroyed || this.qaInFlight) return;
       const a = item.querySelector<HTMLElement>('.vs-qa-a');
-      if (a) { a.classList.remove('vs-err'); a.textContent = t('qaThinking'); }
+      if (a) { a.classList.remove('vs-err'); a.textContent = t(this.webOn ? 'qaThinkingWeb' : 'qaThinking'); }
+      item.querySelector('.vs-qa-src')?.remove();
       btn.remove();
       this.qaInFlight = true;
       this.setBtnDisabled('.vs-qa-send', true);

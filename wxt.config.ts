@@ -24,6 +24,8 @@ export default defineConfig({
       '*://*.acgvideo.com/*',
       // Telegraph 分享发布（SW fetch 需要 host 权限；只发总结正文，不含密钥）
       '*://api.telegra.ph/*',
+      // 问答「联网」开关：Bing 网页搜索（国内自动跳 cn.bing.com，同属 *.bing.com）
+      '*://*.bing.com/*',
     ],
     optional_host_permissions: ['*://*/*'],
     commands: {
