@@ -196,9 +196,9 @@ export async function handleAsk(req: AskRequest, deps?: Partial<Deps>): Promise<
     req = await d.canonicalize(req);
     const settings = await d.getSettings();
     // 联网开关：与字幕加载并行——搜索失败/无结果静默退化为纯字幕问答，不阻塞回答。
-    // 查询用 req.title（页面标题）而非 transcript.title——store 命中前就需要它
+    // 查询即用户输入原文（不掺标题——标题噪声词会劫持搜索主题）
     const searchP = req.web
-      ? searchBing(buildSearchQuery(req.question, req.title), settings.summaryLanguage).catch(() => [] as SearchHit[])
+      ? searchBing(buildSearchQuery(req.question), settings.summaryLanguage).catch(() => [] as SearchHit[])
       : null;
     // store miss 时用请求携带的 payload（source/videoId/cid/tracks）回源——SW 重启后自动恢复
     const key = transcriptKey(req.source, req.videoId, req.cid, req.p);

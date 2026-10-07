@@ -36,14 +36,10 @@ describe('parseBingHtml', () => {
 });
 
 describe('buildSearchQuery', () => {
-  it('短问题在前、标题在后补语境（前词定主题，防标题噪声词劫持）；长问题只用问题本身', () => {
-    expect(buildSearchQuery('这个多少钱', '苏丹的游戏评测')).toBe('这个多少钱 苏丹的游戏评测');
-    // 标题开头的人称代词剥掉——"我们"曾是作品名，会劫持整个搜索
-    expect(buildSearchQuery('肯尼亚', '我们在肯尼亚二手市场，找到了你的高中校服'))
-      .toBe('肯尼亚 在肯尼亚二手市场，找到了你的高中校服');
-    const long = '问'.repeat(80);
-    expect(buildSearchQuery(long, '标题')).toBe(long.slice(0, 140));
-    expect(buildSearchQuery('这个多少钱', '')).toBe('这个多少钱');
+  it('查询即用户输入原文，不掺视频标题', () => {
+    expect(buildSearchQuery('肯尼亚')).toBe('肯尼亚');
+    expect(buildSearchQuery('  多余   空格  ')).toBe('多余 空格');
+    expect(buildSearchQuery('问'.repeat(200))).toHaveLength(160);
   });
 });
 
