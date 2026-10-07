@@ -193,7 +193,9 @@ async function renderHistory() {
 
       const del = document.createElement('button');
       del.className = 'hdel';
-      del.textContent = t('btnDelete');
+      del.textContent = '×';
+      del.title = t('btnDelete');
+      del.setAttribute('aria-label', t('btnDelete'));
       del.addEventListener('click', async () => {
         await deleteHistoryEntry(e.key);
         row.remove();

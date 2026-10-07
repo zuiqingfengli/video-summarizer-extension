@@ -7,7 +7,7 @@
 body{font:14px/1.7 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;max-width:640px;margin:36px auto;padding:0 20px 48px;color:var(--fg);background:var(--bg)}
 h1{font-size:18px;margin:0 0 4px}
 .sub{color:var(--muted);font-size:12px;margin-bottom:22px}
-fieldset{margin-top:14px;border:1px solid var(--border);border-radius:12px;padding:16px 18px;background:var(--card)}
+fieldset{margin-top:14px;border:1px solid var(--border);border-radius:12px;padding:16px 18px;background:var(--card);min-width:0}
 legend{font-weight:600;font-size:13px;padding:0 8px}
 label{display:block;margin-top:12px;font-weight:500;font-size:13px}
 input[type=text],input[type=password],select,textarea{width:100%;padding:8px 10px;margin-top:5px;border:1px solid var(--border);border-radius:8px;background:var(--bg);color:var(--fg);font:inherit}
@@ -32,8 +32,10 @@ button.ghost:hover{background:var(--hover);opacity:1}
 #history .htitle a{color:var(--fg);text-decoration:none}
 #history .htitle a:hover{color:var(--accent);text-decoration:underline}
 #history .hmeta{flex:none;color:var(--muted);font-size:12px}
-#history .hdel{flex:none;margin:0;padding:3px 10px;background:transparent;color:var(--err);border:1px solid var(--border);border-radius:6px;font-size:12px;font-weight:400}
-#history .hdel:hover{background:var(--hover);opacity:1}
+#history .hdel{flex:none;margin:0;padding:2px 7px;background:transparent;color:var(--muted);border:0;border-radius:6px;font-size:15px;line-height:1.2}
+#history .hdel:hover{background:var(--hover);color:var(--err);opacity:1}
+#history{overflow-x:hidden}
+#history .hrow{min-width:0}
 #history .empty{color:var(--muted);padding:8px 0;font-size:13px}
 </style></head><body>
 <h1 data-i18n="extName"></h1>
