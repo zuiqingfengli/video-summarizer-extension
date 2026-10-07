@@ -6,6 +6,28 @@ import { createProgressSender } from '../lib/progress';
 import { transcribeLocalChunk } from '../lib/asr/local';
 
 export default defineBackground(() => {
+  // —— SW 自建续命（闹钟版）——
+  // 面板 VS_PING / offscreen ASR_PING 都依赖页面/文档计时器——标签页隐藏超过 5 分钟
+  // 会被 Chrome 密集节流（≥1min/次），心跳断流 → SW 被收 → 长请求响应通道暴毙成
+  // 裸 channel closed。alarms 由浏览器调度不经过页面，隐藏标签页照常触发。
+  // 两只错开 15s 的 30s 周期闹钟叠加出 ~15s 事件节奏，覆盖单只延迟的边界竞态
+  const KEEPALIVE = ['vs-ka-a', 'vs-ka-b'];
+  let keepaliveDepth = 0; // 并行长请求计数，归零才停
+  browser.alarms.onAlarm.addListener(() => { /* 事件分发本身就是续命 */ });
+  const startKeepalive = () => {
+    if (++keepaliveDepth !== 1) return;
+    void browser.alarms.create(KEEPALIVE[0], { periodInMinutes: 0.5 });
+    void browser.alarms.create(KEEPALIVE[1], { delayInMinutes: 0.25, periodInMinutes: 0.5 });
+  };
+  const stopKeepalive = () => {
+    if (--keepaliveDepth > 0) return;
+    keepaliveDepth = 0;
+    void browser.alarms.clear(KEEPALIVE[0]);
+    void browser.alarms.clear(KEEPALIVE[1]);
+  };
+  // 会跑几十秒~几十分钟的消息类型——SW 保活覆盖其全程
+  const LONG_OPS = new Set(['SUMMARIZE', 'MINDMAP', 'GET_TRANSCRIPT', 'ASK_VIDEO', 'GET_QA_HISTORY', 'EXPORT', 'SHARE']);
+
   browser.runtime.onMessage.addListener((msg: any, _sender, sendResponse) => {
     // 交给 offscreen 文档处理：不同步返回 true、也不响应——避免抢占响应通道。
     // polyfill 类型要求监听器一致返回 true，这里实际想返回 undefined，故用 never 收窄。
@@ -56,6 +78,8 @@ export default defineBackground(() => {
       : (audio: Blob, model: string, device?: string) =>
         transcribeLocalChunk(audio, model, tabId, device, msg?.source === 'bilibili' ? 'zh' : undefined);
     const deps = { fetchAudio, localAsr };
+    const isLong = LONG_OPS.has(msg?.type);
+    if (isLong) startKeepalive();
     (async () => {
       try {
         switch (msg?.type) {
@@ -119,7 +143,7 @@ export default defineBackground(() => {
       } catch (e: any) {
         sendResponse({ ok: false, code: 'FETCH_FAILED', message: String(e?.message ?? e) });
       }
-    })();
+    })().finally(() => { if (isLong) stopKeepalive(); });
     return true;
   });
 
