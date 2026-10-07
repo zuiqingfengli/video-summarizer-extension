@@ -11,12 +11,9 @@ export const DEFAULT_SETTINGS: Settings = Object.freeze({
   autoSummarize: false,
   customPrompt: '',
   asrEnabled: false,
-  asrMode: 'api',
-  asrEndpoint: 'https://api.groq.com/openai/v1',
+  asrEndpoint: 'https://api.siliconflow.cn/v1',
   asrApiKey: '',
-  asrModel: 'whisper-large-v3-turbo',
-  asrLocalModel: 'whisper-base',
-  asrLocalDevice: 'auto',
+  asrModel: 'FunAudioLLM/SenseVoiceSmall',
 });
 const KEY = 'settings';
 
@@ -37,14 +34,9 @@ export async function saveSettings(s: Settings, storage: KVStore = browser.stora
     autoSummarize: !!s?.autoSummarize,
     customPrompt: typeof s?.customPrompt === 'string' ? s.customPrompt : '',
     asrEnabled: !!s?.asrEnabled,
-    asrMode: s?.asrMode === 'local' ? 'local' : 'api',
     asrEndpoint: typeof s?.asrEndpoint === 'string' ? s.asrEndpoint : '',
     asrApiKey: typeof s?.asrApiKey === 'string' ? s.asrApiKey : '',
     asrModel: typeof s?.asrModel === 'string' ? s.asrModel : '',
-    asrLocalModel: ['whisper-tiny', 'whisper-base', 'whisper-small'].includes(String(s?.asrLocalModel))
-      ? String(s.asrLocalModel) : 'whisper-base',
-    asrLocalDevice: ['auto', 'webgpu', 'wasm'].includes(String(s?.asrLocalDevice))
-      ? (s!.asrLocalDevice as Settings['asrLocalDevice']) : 'auto',
   };
   await storage.set({ [KEY]: clean });
 }

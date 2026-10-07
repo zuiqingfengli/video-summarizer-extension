@@ -26,16 +26,13 @@ export type SummarizeResponse =
   | { ok: false; code: string; message: string };
 
 export interface Deps {
-  fetchTranscript: (req: SummarizeRequest, settings: Settings, progress?: ProgressReporter, fetchAudio?: (url: string) => Promise<Blob>, localAsr?: (audio: Blob, model: string, device?: string) => Promise<{ segments: TranscriptSegment[]; language?: string }>) => Promise<TranscriptResult>;
+  fetchTranscript: (req: SummarizeRequest, settings: Settings, progress?: ProgressReporter, fetchAudio?: (url: string) => Promise<Blob>) => Promise<TranscriptResult>;
   getSettings: () => Promise<Settings>;
   resolveProvider: typeof resolveProvider;
   storage: Pick<typeof browser.storage.local, 'get' | 'set' | 'remove'>;
   // 页面上下文音频下载：content script 内 fetch，Referer 与 B站播放器完全一致——
   // SW 直连 bilivideo CDN 会被防盗链 403，页面上下文则天然放行
   fetchAudio?: (url: string) => Promise<Blob>;
-  // 本地 ASR 分片转写（offscreen transformers.js）：background 绑定发起 tabId 供进度转发；
-  // 缺失时 local 模式不可用（测试环境默认没有 offscreen）
-  localAsr?: (audio: Blob, model: string, device?: string) => Promise<{ segments: TranscriptSegment[]; language?: string }>;
   // B站 cid/p 规范化（view API 权威解析 + 分P标题校验）——测试可注入恒等实现隔离网络
   canonicalize: <T extends VideoRef>(req: T) => Promise<T>;
 }
@@ -56,7 +53,7 @@ export async function canonicalizeBilibiliRef<T extends VideoRef>(req: T): Promi
 
 const ERROR_CODES = new Set(['NO_CAPTIONS', 'NEED_LOGIN', 'NO_PROVIDER', 'FETCH_FAILED', 'LLM_FAILED']);
 
-export const defaultFetchTranscript: Deps['fetchTranscript'] = async (req, settings, progress, fetchAudio, localAsr) => {
+export const defaultFetchTranscript: Deps['fetchTranscript'] = async (req, settings, progress, fetchAudio) => {
   if (req.source === 'youtube') {
     // 页面上下文已抓好的字幕段优先（timedtext 在 SW 无会话上下文会放空 body）；
     // 缺失时退回 SW 直接按 tracks 回源（测试/其他调用方路径）
@@ -86,23 +83,16 @@ export const defaultFetchTranscript: Deps['fetchTranscript'] = async (req, setti
     // fetchBilibiliTranscript 内部可能因 bvid 校验失败重新解析 cid——resolvedCid 以返回值为准
     return await fetchBilibiliTranscript(req.videoId, cid, fetch, req.p ?? 1);
   } catch (e) {
-    // 无字幕且配置了 ASR：B站音频流 → Whisper 转写兜底（YouTube 音频提取成本高，暂不兜底）
+    // 无字幕且配置了 ASR：B站音频流 → Whisper 兼容端点转写兜底（YouTube 音频提取成本高，暂不兜底）
     const noCaps = e instanceof VideoSummaryError && e.code === 'NO_CAPTIONS';
-    const isLocal = settings.asrMode === 'local';
-    if (!noCaps || !settings.asrEnabled || (!isLocal && (!settings.asrApiKey || !settings.asrEndpoint))) throw e;
-    // 端点非 http(s) 地址时先报错——别下载几十 MB 音频才发现配置无效（仅 api 模式需要端点）
-    if (!isLocal && !/^https?:\/\//i.test(String(settings.asrEndpoint).trim())) {
+    if (!noCaps || !settings.asrEnabled || !settings.asrApiKey || !settings.asrEndpoint) throw e;
+    // 端点非 http(s) 地址时先报错——别下载几十 MB 音频才发现配置无效
+    if (!/^https?:\/\//i.test(String(settings.asrEndpoint).trim())) {
       throw new VideoSummaryError('FETCH_FAILED', 'ASR 端点地址无效（需 http(s) 开头）');
-    }
-    if (isLocal && !localAsr) {
-      throw new VideoSummaryError('FETCH_FAILED', '本地识别通道不可用');
     }
     // 注意：cid 可能属于别的视频（字幕路径会内部纠正但抛错时拿不到修正值）——
     // ASR 侧必须自行按 view API 权威解析，不能用这里的入参 cid
-    const transcribe = isLocal
-      ? (a: Blob) => localAsr!(a, settings.asrLocalModel, settings.asrLocalDevice)
-      : undefined;
-    const t = await transcribeBilibiliAudio(req.videoId, req.p ?? 1, settings, fetch, progress, req.pageTitle ?? req.title, fetchAudio, transcribe);
+    const t = await transcribeBilibiliAudio(req.videoId, req.p ?? 1, settings, fetch, progress, req.pageTitle ?? req.title, fetchAudio);
     return { ...t, resolvedCid: t.resolvedCid ?? cid };
   }
 };
@@ -115,7 +105,6 @@ function buildDeps(deps?: Partial<Deps>): Deps {
     resolveProvider: deps?.resolveProvider ?? resolveProvider,
     storage: deps?.storage ?? browser.storage.local,
     fetchAudio: deps?.fetchAudio,
-    localAsr: deps?.localAsr,
     canonicalize: deps?.canonicalize ?? canonicalizeBilibiliRef,
   };
 }
@@ -152,7 +141,7 @@ export async function handleSummarize(req: SummarizeRequest, deps?: Partial<Deps
     }
     const provider = await d.resolveProvider(settings);
     progress?.({ stage: 'transcript' });
-    const transcript = await d.fetchTranscript(req, settings, progress, d.fetchAudio, d.localAsr);
+    const transcript = await d.fetchTranscript(req, settings, progress, d.fetchAudio);
     const summary = await summarizeTranscript(provider, transcript, settings.summaryLanguage, {}, {
       customPrompt: settings.customPrompt,
       onProgress: progress,
@@ -208,7 +197,7 @@ export async function handleAsk(req: AskRequest, deps?: Partial<Deps>): Promise<
     const key = transcriptKey(req.source, req.videoId, req.cid, req.p);
     let transcript = await loadTranscript(key, d.storage, { videoId: req.videoId, cid: req.cid });
     if (!transcript) {
-      transcript = await d.fetchTranscript(req, settings, undefined, d.fetchAudio, d.localAsr);
+      transcript = await d.fetchTranscript(req, settings, undefined, d.fetchAudio);
       // 空结果不写入 store——否则重试路径不再回源
       if (transcript.segments.length) putTranscriptFor(req.source, req, transcript, d.storage);
     }
@@ -297,7 +286,7 @@ export async function handleGetTranscript(req: VideoRef, deps?: Partial<Deps>): 
         };
         putTranscriptFor(req.source, req, t, d.storage);
       } else {
-        t = await d.fetchTranscript(req as SummarizeRequest, settings, undefined, d.fetchAudio, d.localAsr);
+        t = await d.fetchTranscript(req as SummarizeRequest, settings, undefined, d.fetchAudio);
         if (t.segments.length) putTranscriptFor(req.source, req, t, d.storage);
       }
     }
@@ -343,7 +332,7 @@ export async function handleMindmap(req: MindmapRequest, deps?: Partial<Deps>): 
     const tkey = transcriptKey(req.source, req.videoId, req.cid, req.p);
     let transcript = await loadTranscript(tkey, d.storage, { videoId: req.videoId, cid: req.cid });
     if (!transcript) {
-      transcript = await d.fetchTranscript(req, settings, undefined, d.fetchAudio, d.localAsr);
+      transcript = await d.fetchTranscript(req, settings, undefined, d.fetchAudio);
       if (transcript.segments.length) putTranscriptFor(req.source, req, transcript, d.storage);
     }
     if (!transcript.segments.length) throw new VideoSummaryError('NO_CAPTIONS', '字幕内容为空');
@@ -388,7 +377,7 @@ export async function handleExport(req: ExportRequest, deps?: Partial<Deps>): Pr
       const tkey = transcriptKey(req.source, req.videoId, req.cid, req.p);
       let transcript = await loadTranscript(tkey, d.storage, { videoId: req.videoId, cid: req.cid });
       if (!transcript) {
-        transcript = await d.fetchTranscript(req, settings, undefined, d.fetchAudio, d.localAsr);
+        transcript = await d.fetchTranscript(req, settings, undefined, d.fetchAudio);
         if (transcript.segments.length) putTranscriptFor(req.source, req, transcript, d.storage);
       }
       if (!transcript.segments.length) throw new VideoSummaryError('NO_CAPTIONS', '字幕内容为空');

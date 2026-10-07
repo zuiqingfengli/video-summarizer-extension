@@ -11,13 +11,9 @@ export default defineConfig({
     description: '__MSG_extDesc__',
     // alarms：SW 自建续命——长任务期间挂周期闹钟投喂事件。面板心跳依赖 content
     // script 的 setInterval，标签页切后台后被 Chrome 密集节流（≥1min/次）会断流；
-    // 闹钟由浏览器调度，不受页面节流影响
+    // 闹钟由浏览器调度，不受页面节流影响。offscreen：Gemini Nano 的 Prompt API
+    // 需要文档上下文，SW 里没有 window，借 offscreen 文档跑
     permissions: ['storage', 'offscreen', 'alarms'],
-    // 本地 ASR（transformers.js/ONNX Runtime）要在 offscreen 页面实例化 WASM，
-    // MV3 默认 CSP 不带 wasm-unsafe-eval 会拒
-    content_security_policy: {
-      extension_pages: "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'",
-    },
     host_permissions: [
       '*://*.youtube.com/*',
       '*://*.bilibili.com/*',

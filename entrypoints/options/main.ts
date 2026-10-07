@@ -2,7 +2,6 @@ import { browser } from 'wxt/browser';
 import { DEFAULT_SETTINGS, endpointOrigin, ensureEndpointPermission } from '../../lib/settings';
 import { testAsrEndpoint } from '../../lib/asr/bilibili';
 import { deleteHistoryEntry, listHistory } from '../../lib/history';
-import { createOffscreenSender } from '../../lib/llm/gemini-nano';
 import { t } from '../../lib/i18n';
 import type { Settings } from '../../lib/types';
 
@@ -36,13 +35,9 @@ async function load() {
   ($('autoSum') as unknown as HTMLInputElement).checked = s.autoSummarize;
   ($('customPrompt') as unknown as HTMLTextAreaElement).value = s.customPrompt;
   ($('asrEnable') as unknown as HTMLInputElement).checked = s.asrEnabled;
-  ($('asrMode') as unknown as HTMLSelectElement).value = s.asrMode;
-  ($('asrLocalModel') as unknown as HTMLSelectElement).value = s.asrLocalModel;
-  ($('asrDevice') as unknown as HTMLSelectElement).value = s.asrLocalDevice;
   $('asrEndpoint').value = s.asrEndpoint;
   $('asrApiKey').value = s.asrApiKey;
   $('asrModel').value = s.asrModel;
-  syncAsrMode();
   const preset = $('preset') as unknown as HTMLSelectElement;
   preset.value = [...preset.options].some(o => o.value === s.endpoint) ? s.endpoint : '';
   const asrPreset = $('asrPreset') as unknown as HTMLSelectElement;
@@ -60,162 +55,7 @@ $('asrPreset').addEventListener('change', () => {
   const p = ASR_PRESETS[($('asrPreset') as unknown as HTMLSelectElement).value];
   if (p) { $('asrEndpoint').value = p.endpoint; $('asrModel').value = p.model; }
 });
-// local 模式下 API 三件套无意义——整行显隐切换比禁用更直观
-const ASR_API_ROWS = ['asrPreset', 'asrEndpoint', 'asrApiKey', 'asrModel'].map(id => $(id).closest('label')!);
-function syncAsrMode() {
-  const local = ($('asrMode') as unknown as HTMLSelectElement).value === 'local';
-  ASR_API_ROWS.forEach(el => { el.style.display = local ? 'none' : ''; });
-  ($('asrLocalRow') as HTMLElement).style.display = local ? '' : 'none';
-  ($('asrDeviceRow') as HTMLElement).style.display = local ? '' : 'none';
-  ($('asrModelBox') as HTMLElement).style.display = local ? '' : 'none';
-}
-$('asrMode').addEventListener('change', syncAsrMode);
-
-// —— 本地 ASR 模型管理 ——
-// transformers.js 把模型文件存进 Cache Storage（'transformers-cache'），
-// 这里直接按 URL 里的模型 id 统计/清理；预下载走 offscreen 的 preload 消息。
-const ASR_MODEL_IDS = ['whisper-tiny', 'whisper-base', 'whisper-small'] as const;
-const ASR_TIER_KEY: Record<string, string> = {
-  'whisper-tiny': 'asrTierTiny', 'whisper-base': 'asrTierBase', 'whisper-small': 'asrTierSmall',
-};
-const ASR_CACHE = 'transformers-cache';
-let preloadBusy = false;
-
-async function asrCacheStats(): Promise<Map<string, { files: number; bytes: number }>> {
-  const out = new Map<string, { files: number; bytes: number }>();
-  try {
-    if (!('caches' in globalThis) || !(await caches.has(ASR_CACHE))) return out;
-    const cache = await caches.open(ASR_CACHE);
-    for (const req of await cache.keys()) {
-      const m = /\/(whisper-(?:tiny|base|small))\//.exec(req.url);
-      if (!m) continue;
-      const s = out.get(m[1]) ?? { files: 0, bytes: 0 };
-      s.files++;
-      try {
-        const res = await cache.match(req);
-        const len = Number(res?.headers.get('content-length') ?? 0);
-        if (len > 0) s.bytes += len;
-      } catch { /* 单文件体积读取失败不影响统计 */ }
-      out.set(m[1], s);
-    }
-  } catch { /* Cache API 不可用时按未下载显示 */ }
-  return out;
-}
-
-async function deleteAsrModel(id: string) {
-  try {
-    if (!('caches' in globalThis) || !(await caches.has(ASR_CACHE))) return;
-    const cache = await caches.open(ASR_CACHE);
-    await Promise.all(
-      (await cache.keys()).filter(r => r.url.includes(`/${id}/`)).map(r => cache.delete(r)),
-    );
-  } catch { /* 清理失败下次重试即可 */ }
-}
-
-const setModelStat = (id: string, text: string) => {
-  const el = document.getElementById(`asrstat-${id}`);
-  if (el) el.textContent = text;
-};
-
-const preloadSend = createOffscreenSender({
-  target: 'asr-offscreen',
-  timeoutMs: 900_000,
-  timeoutError: () => new Error(t('asrModelTimeout')),
-});
-
-async function preloadAsrModel(id: string) {
-  preloadBusy = true;
-  let fail = '';
-  setModelStat(id, `${t('asrModelLoading')}…`);
-  try {
-    const res: any = await preloadSend('preload', {
-      model: id,
-      device: ($('asrDevice') as unknown as HTMLSelectElement).value,
-    });
-    if (!res?.ok) throw new Error(String(res?.error ?? 'no response'));
-    showStatus(t(res.device === 'webgpu' ? 'asrModelReadyGpu' : 'asrModelReadyCpu'));
-  } catch (e) {
-    fail = t('asrModelFail', String((e as Error)?.message ?? e).slice(0, 120));
-  } finally {
-    preloadBusy = false;
-    await renderAsrModels();
-    if (fail) setModelStat(id, fail);
-  }
-}
-
-async function renderAsrModels() {
-  const box = $('asrModels');
-  box.textContent = '';
-  const stats = await asrCacheStats();
-  for (const id of ASR_MODEL_IDS) {
-    const row = document.createElement('div');
-    row.className = 'mrow';
-
-    const name = document.createElement('span');
-    name.className = 'mname';
-    name.textContent = ASR_TIER_KEY[id] ? `${id} · ${t(ASR_TIER_KEY[id])}` : id;
-    row.appendChild(name);
-
-    const stat = document.createElement('span');
-    stat.className = 'mstat';
-    stat.id = `asrstat-${id}`;
-    const s = stats.get(id);
-    stat.textContent = s?.files
-      ? t('asrModelCached', [String(s.files), s.bytes > 0 ? ` ~${Math.max(1, Math.round(s.bytes / 1048576))}MB` : ''])
-      : t('asrModelNone');
-    row.appendChild(stat);
-
-    const dl = document.createElement('button');
-    dl.className = 'mbtn dl';
-    dl.textContent = t('btnDownload');
-    dl.disabled = preloadBusy;
-    dl.addEventListener('click', () => void preloadAsrModel(id));
-    row.appendChild(dl);
-
-    const del = document.createElement('button');
-    del.className = 'mbtn danger';
-    del.textContent = t('btnDelete');
-    del.disabled = preloadBusy || !s?.files;
-    del.addEventListener('click', async () => {
-      del.disabled = true;
-      await deleteAsrModel(id);
-      void renderAsrModels();
-    });
-    row.appendChild(del);
-
-    box.appendChild(row);
-  }
-}
-
-// offscreen 的 ASR_PROGRESS 是广播——选项页直接收听（SW 只转发给发起标签页）。
-// 该消息只在模型下载期间发出，谁触发的下载都会同步刷新对应行进度。
-browser.runtime.onMessage.addListener((msg: any) => {
-  if (msg?.type !== 'ASR_PROGRESS') return;
-  const id = String(msg.model ?? '').split('/').pop() ?? '';
-  const info = msg.info ?? {};
-  const text = info.delta
-    ? `${t('asrModelLoading')} ${info.i}/${info.n} ${info.delta}`
-    : `${t('asrModelLoading')} ${info.i}/${info.n}`;
-  setModelStat(id, text);
-});
-
-// —— ASR「测试当前配置」——按当前选中的识别方式测：
-// api 档 = 用表单里的端点/密钥/模型发一个 0.5s 测试音频（表单未保存也生效）；
-// local 档 = 探测 GPU 适配器 + 所选模型缓存状态（零下载，秒回）
-async function localAsrCheck(): Promise<string> {
-  const model = ($('asrLocalModel') as unknown as HTMLSelectElement).value;
-  const devSel = ($('asrDevice') as unknown as HTMLSelectElement).value;
-  let gpu = false;
-  try { gpu = !!(navigator as any).gpu && await (navigator as any).gpu.requestAdapter(); } catch { /* 探测失败按无显卡 */ }
-  const s = (await asrCacheStats()).get(model);
-  const cacheText = s?.files
-    ? t('asrModelCached', [String(s.files), s.bytes > 0 ? ` ~${Math.max(1, Math.round(s.bytes / 1048576))}MB` : ''])
-    : t('asrTestNotCached');
-  const devText = devSel === 'webgpu' && !gpu ? t('asrTestNoGpuWarn')
-    : gpu ? t('asrTestGpuOk') : t('asrTestCpuOnly');
-  return `${model}：${devText}；${cacheText}`;
-}
-
+// —— ASR「测试当前配置」——用表单里的端点/密钥/模型发一个 0.5s 测试音频（未保存也生效）
 $('asrTest').addEventListener('click', async () => {
   const btn = $('asrTest') as unknown as HTMLButtonElement;
   const out = $('asrTestResult');
@@ -223,19 +63,14 @@ $('asrTest').addEventListener('click', async () => {
   out.style.color = '';
   out.textContent = t('asrTesting');
   try {
-    const local = ($('asrMode') as unknown as HTMLSelectElement).value === 'local';
-    if (local) {
-      out.textContent = await localAsrCheck();
-    } else {
-      const asrEndpoint = $('asrEndpoint').value.trim();
-      const asrApiKey = $('asrApiKey').value.trim();
-      const asrModel = $('asrModel').value.trim();
-      if (!asrEndpoint || !asrApiKey) throw new Error(t('asrTestNeedCfg'));
-      if (!endpointOrigin(asrEndpoint)) throw new Error(t('errEndpoint'));
-      // host 权限申请要在用户手势里——此处就是
-      await ensureEndpointPermission(asrEndpoint);
-      out.textContent = await testAsrEndpoint({ asrEndpoint, asrApiKey, asrModel });
-    }
+    const asrEndpoint = $('asrEndpoint').value.trim();
+    const asrApiKey = $('asrApiKey').value.trim();
+    const asrModel = $('asrModel').value.trim();
+    if (!asrEndpoint || !asrApiKey) throw new Error(t('asrTestNeedCfg'));
+    if (!endpointOrigin(asrEndpoint)) throw new Error(t('errEndpoint'));
+    // host 权限申请要在用户手势里——此处就是
+    await ensureEndpointPermission(asrEndpoint);
+    out.textContent = await testAsrEndpoint({ asrEndpoint, asrApiKey, asrModel });
     out.style.color = 'var(--ok)';
   } catch (e) {
     out.style.color = 'var(--err)';
@@ -257,9 +92,6 @@ $('save').addEventListener('click', async () => {
     autoSummarize: ($('autoSum') as unknown as HTMLInputElement).checked,
     customPrompt: ($('customPrompt') as unknown as HTMLTextAreaElement).value.trim(),
     asrEnabled: ($('asrEnable') as unknown as HTMLInputElement).checked,
-    asrMode: ($('asrMode') as unknown as HTMLSelectElement).value === 'local' ? 'local' : 'api',
-    asrLocalModel: ($('asrLocalModel') as unknown as HTMLSelectElement).value,
-    asrLocalDevice: ($('asrDevice') as unknown as HTMLSelectElement).value as Settings['asrLocalDevice'],
     asrEndpoint: $('asrEndpoint').value.trim(),
     asrApiKey: $('asrApiKey').value.trim(),
     asrModel: $('asrModel').value.trim(),
@@ -378,4 +210,3 @@ async function renderHistory() {
 
 void load();
 void renderHistory();
-void renderAsrModels();

@@ -13,10 +13,9 @@
 - 总结模型：
   - **BYOK**：任意 OpenAI 兼容端点（DeepSeek、OpenAI、Gemini、Moonshot、通义、本地 Ollama 等），Key 仅存本机 `storage.local`
   - **Gemini Nano**：Chrome 128+ 内置端侧模型，免配置兜底
-- **无字幕视频兜底**（B站）三级级联：
+- **无字幕视频兜底**（B站）两级级联：
   1. B站官方 AI 产物（conclusion 接口的官方 ASR 字幕，免下载音频免配额）
-  2. **浏览器本地 ASR**——offscreen 文档跑 transformers.js Whisper：**WebGPU 显卡加速**（无卡回退 WASM CPU），tiny/base/small 三档可选，模型可预下载/查看缓存/删除，免 key 免配额、音频不出本机
-  3. 云端 ASR——OpenAI 兼容端点（预设 Groq / SiliconFlow，后者国内直连）
+  2. 云端 ASR——OpenAI 兼容端点（预设 SiliconFlow / Groq / OpenAI，SiliconFlow 国内直连且 SenseVoice 中文识别强）
 - 长视频自动分段总结再合并（map-reduce）
 - 章节时间戳点击跳转播放位置
 - **思维导图**：一键生成可折叠嵌套树
@@ -53,7 +52,7 @@ npx wxt build      # 构建 chrome-mv3
 ## 路线图
 
 - ~~P2：思维导图、视频问答、Markdown/字幕导出~~ ✅ 已完成
-- ~~P3：无字幕兜底~~ ✅ 已完成（B站官方 AI 产物 / 浏览器本地 Whisper / 云端 ASR）
+- ~~P3：无字幕兜底~~ ✅ 已完成（B站官方 AI 产物 / 云端 ASR）
 - P4：抖音/小红书/播客/本地文件支持；多模态画面理解
 
 ## 手动验收

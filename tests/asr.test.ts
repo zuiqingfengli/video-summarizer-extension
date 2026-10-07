@@ -420,7 +420,7 @@ describe('transcribeBilibiliAudio（ASR 兜底集成）', () => {
     expect(t.coverageSec).toBe(10); // 末段终点——比失败片偏移更贴近真实覆盖
   });
 
-  it('注入自定义转写器（本地 ASR）→ 走注入实现而非 Whisper 端点', async () => {
+  it('注入自定义转写器 → 走注入实现而非 Whisper 端点', async () => {
     const fetcher = vi.fn(async (url: any) => {
       const u = String(url);
       if (u.includes('/web-interface/view')) return viewStub(42) as any;
@@ -602,29 +602,6 @@ describe('defaultFetchTranscript：NO_CAPTIONS → ASR 兜底', () => {
     expect(calls.some(u => u.includes('playurl'))).toBe(false);
   });
 
-  it('asrMode=local：无需 key/endpoint，走注入的 localAsr 分片转写', async () => {
-    stubBilibiliNoCaps();
-    const settings: Settings = {
-      ...DEFAULT_SETTINGS, asrEnabled: true, asrMode: 'local',
-      asrApiKey: '', asrEndpoint: '', asrLocalModel: 'whisper-base',
-    };
-    const localAsr = vi.fn(async (audio: Blob, model: string) => {
-      expect(model).toBe('whisper-base');
-      expect(audio.size).toBeGreaterThan(0);
-      return { segments: [{ start: 0, duration: 1, text: '本地字幕' }], language: 'zh' };
-    });
-    const t = await defaultFetchTranscript(
-      { source: 'bilibili', videoId: 'BV9', cid: 42, p: 1 }, settings, undefined, undefined, localAsr);
-    expect(localAsr).toHaveBeenCalledTimes(1);
-    expect(t.segments[0].text).toBe('本地字幕');
-  });
-
-  it('asrMode=local 但 localAsr 通道缺失 → FETCH_FAILED（不静默打 Whisper）', async () => {
-    stubBilibiliNoCaps();
-    const settings: Settings = { ...DEFAULT_SETTINGS, asrEnabled: true, asrMode: 'local' };
-    await expect(defaultFetchTranscript({ source: 'bilibili', videoId: 'BV9', cid: 42, p: 1 }, settings))
-      .rejects.toMatchObject({ code: 'FETCH_FAILED', message: expect.stringContaining('本地') });
-  });
 });
 
 describe('makeTestWav / testAsrEndpoint（设置页测试连接）', () => {

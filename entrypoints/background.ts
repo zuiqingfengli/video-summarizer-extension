@@ -3,7 +3,6 @@ import { browser } from 'wxt/browser';
 import { handleAsk, handleExport, handleGetQaHistory, handleGetTranscript, handleMindmap, handleShare, handleSummarize, type AskRequest, type ExportRequest, type MindmapRequest, type ShareRequest, type SummarizeRequest } from '../lib/summarize-service';
 import { getSettings, saveSettings } from '../lib/settings';
 import { createProgressSender } from '../lib/progress';
-import { transcribeLocalChunk } from '../lib/asr/local';
 
 export default defineBackground(() => {
   // —— SW 自建续命（闹钟版）——
@@ -31,18 +30,9 @@ export default defineBackground(() => {
   browser.runtime.onMessage.addListener((msg: any, _sender, sendResponse) => {
     // 交给 offscreen 文档处理：不同步返回 true、也不响应——避免抢占响应通道。
     // polyfill 类型要求监听器一致返回 true，这里实际想返回 undefined，故用 never 收窄。
-    if (msg?.target === 'nano-offscreen' || msg?.target === 'asr-offscreen') return undefined as never;
-    // 本地 ASR 模型下载/识别进度：offscreen → 本监听器 → 转发发起标签页的面板
-    if (msg?.type === 'ASR_PROGRESS') {
-      if (typeof msg.tabId === 'number') {
-        browser.tabs.sendMessage(msg.tabId, { type: 'PROGRESS', ...msg.info }).catch(() => {});
-      }
-      sendResponse({ ok: true });
-      return true;
-    }
-    // 保活心跳（offscreen 长任务 ASR_PING / 面板长请求 VS_PING）——
-    // 消息事件本身就在给 SW 续命，廉价响应即可
-    if (msg?.type === 'ASR_PING' || msg?.type === 'VS_PING') {
+    if (msg?.target === 'nano-offscreen') return undefined as never;
+    // 保活心跳（面板长请求 VS_PING）——消息事件本身就在给 SW 续命，廉价响应即可
+    if (msg?.type === 'VS_PING') {
       sendResponse({ ok: true });
       return true;
     }
@@ -72,12 +62,7 @@ export default defineBackground(() => {
       if (!parts.length) throw new Error('页面下载为空');
       return new Blob(parts);
     };
-    // 本地 ASR 转写：tabId 绑进闭包供 offscreen 进度回传定位面板；
-    // B站内容按中文约束解码器语种——噪声输入下抑制英文单词幻觉
-    const localAsr = tabId === undefined ? undefined
-      : (audio: Blob, model: string, device?: string) =>
-        transcribeLocalChunk(audio, model, tabId, device, msg?.source === 'bilibili' ? 'zh' : undefined);
-    const deps = { fetchAudio, localAsr };
+    const deps = { fetchAudio };
     const isLong = LONG_OPS.has(msg?.type);
     if (isLong) startKeepalive();
     (async () => {

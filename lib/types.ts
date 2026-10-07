@@ -35,7 +35,7 @@ export interface LLMProvider {
   stream?(p: Prompt, onDelta: (text: string) => void): Promise<string>;
 }
 // SW→content 进度/流式推送：面板据此更新骨架屏文案与实时输出
-export type ProgressStage = 'transcript' | 'asr' | 'asr_chunk' | 'asr_model' | 'asr_infer' | 'notes' | 'reduce' | 'stream';
+export type ProgressStage = 'transcript' | 'asr' | 'asr_chunk' | 'notes' | 'reduce' | 'stream';
 export interface ProgressInfo { stage: ProgressStage; i?: number; n?: number; delta?: string }
 export type ProgressReporter = (info: ProgressInfo) => void;
 export type ProviderMode = 'auto' | 'byok' | 'nano';
@@ -45,12 +45,9 @@ export interface Settings {
   autoSummarize: boolean; // 打开视频页后台预生成总结（不开面板，点开即缓存命中）
   customPrompt: string;     // 附加到最终总结 prompt 的自定义要求（空=不用）
   asrEnabled: boolean;      // 无字幕视频用语音识别兜底（B站音频 → Whisper 兼容端点）
-  asrMode: 'api' | 'local'; // api=Whisper 兼容端点；local=浏览器本地 Whisper（WebGPU/WASM）
-  asrEndpoint: string;      // OpenAI 兼容 /audio/transcriptions 端点（默认 Groq）
+  asrEndpoint: string;      // OpenAI 兼容 /audio/transcriptions 端点（默认 SiliconFlow）
   asrApiKey: string;
   asrModel: string;
-  asrLocalModel: string;    // 本地识别模型档：whisper-tiny/base/small
-  asrLocalDevice: 'auto' | 'webgpu' | 'wasm'; // auto=有显卡走 WebGPU 否则 CPU
 }
 export interface KVStore {
   get(key: string | string[] | null): Promise<Record<string, any>>;

@@ -291,7 +291,7 @@ export async function testAsrEndpoint(
   throw new Error(`HTTP ${res.status}${body ? `：${body}` : ''}`);
 }
 
-// 单片转写器签名：Whisper 兼容端点 / 本地 offscreen 两种实现共用同一片循环
+// 单片转写器签名：默认走 Whisper 兼容端点；注入点留给测试替换实现
 export type ChunkTranscriber = (audio: Blob) => Promise<{ segments: TranscriptSegment[]; language?: string }>;
 
 // 顶层入口：view API 权威解析 cid（不信任入参——字幕路径的 cid 可能属于别的视频）→

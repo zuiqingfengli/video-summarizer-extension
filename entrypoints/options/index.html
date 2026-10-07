@@ -35,15 +35,6 @@ button.ghost:hover{background:var(--hover);opacity:1}
 #history .hdel{flex:none;margin:0;padding:3px 10px;background:transparent;color:var(--err);border:1px solid var(--border);border-radius:6px;font-size:12px;font-weight:400}
 #history .hdel:hover{background:var(--hover);opacity:1}
 #history .empty{color:var(--muted);padding:8px 0;font-size:13px}
-#asrModelBox{margin-top:10px}
-#asrModels .mrow{display:flex;align-items:center;gap:8px;padding:6px 0;border-bottom:1px solid var(--border);font-size:13px}
-#asrModels .mrow:last-child{border-bottom:0}
-#asrModels .mname{flex:none;font-weight:500}
-#asrModels .mstat{flex:1;min-width:0;color:var(--muted);font-size:12px}
-#asrModels .mbtn{flex:none;padding:3px 10px;background:transparent;color:var(--accent);border:1px solid var(--border);border-radius:6px;font-size:12px;font-weight:400}
-#asrModels .mbtn:hover{background:var(--hover);opacity:1}
-#asrModels .mbtn.danger{color:var(--err)}
-#asrModels .mbtn:disabled{opacity:.45;cursor:default}
 </style></head><body>
 <h1 data-i18n="extName"></h1>
 <p class="sub" data-i18n="optSub"></p>
@@ -77,27 +68,6 @@ button.ghost:hover{background:var(--hover);opacity:1}
 </fieldset>
 <fieldset><legend data-i18n="optAsr"></legend>
 <label><input type="checkbox" id="asrEnable"> <span data-i18n="labelAsrEnable"></span></label>
-<label><span data-i18n="labelAsrMode"></span>
-<select id="asrMode">
-<option value="api" data-i18n="asrModeApi"></option>
-<option value="local" data-i18n="asrModeLocal"></option>
-</select></label>
-<label id="asrLocalRow"><span data-i18n="labelAsrLocalModel"></span>
-<select id="asrLocalModel">
-<option value="whisper-tiny" data-i18n="modelTierTiny"></option>
-<option value="whisper-base" data-i18n="modelTierBase"></option>
-<option value="whisper-small" data-i18n="modelTierSmall"></option>
-</select><span class="hint" data-i18n="hintAsrLocal"></span></label>
-<label id="asrDeviceRow"><span data-i18n="labelAsrDevice"></span>
-<select id="asrDevice">
-<option value="auto" data-i18n="asrDeviceAuto"></option>
-<option value="webgpu" data-i18n="asrDeviceGpu"></option>
-<option value="wasm" data-i18n="asrDeviceCpu"></option>
-</select></label>
-<div id="asrModelBox">
-<div id="asrModels"></div>
-<p class="hint" data-i18n="hintAsrModels"></p>
-</div>
 <label><span data-i18n="labelAsrPreset"></span>
 <select id="asrPreset">
 <option value="" data-i18n="presetCustom"></option>
