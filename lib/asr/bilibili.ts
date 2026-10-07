@@ -5,6 +5,9 @@ import { fetchWbiPlayurlData } from '../extractors/bilibili-wbi';
 
 // Groq Whisper 单请求上限 25MB；低码率音频 ~0.5-1MB/分钟，留 1MB 余量
 export const ASR_MAX_BYTES = 24 * 1024 * 1024;
+// 无时间戳端点（SiliconFlow 对所有模型只回 {text}）的细切粒度：
+// ~2MB ≈ 64kbps 音轨约 4 分钟一片，每片起始边界 = 真实时间锚点
+export const ASR_FINE_BYTES = 2 * 1024 * 1024;
 
 // platform 必须 pc——html5 返回的是 durl 渐进 MP4（含视频流，体积大），
 // pc 才给 DASH 音频流；fnval=4048 声明全格式，个别视频缺 dash 时退到 16 再试
@@ -312,10 +315,12 @@ export async function transcribeBilibiliAudio(
     throw new VideoSummaryError('FETCH_FAILED',
       `音频疑似下载截断：仅 ${(blob.size / 1048576).toFixed(1)}MB / 视频约 ${Math.round(durationSec / 60)} 分钟，请重试`);
   }
-  const chunks = splitFmp4(await blob.arrayBuffer(), ASR_MAX_BYTES, durationSec);
+  const buf = await blob.arrayBuffer();
+  let chunks = splitFmp4(buf, ASR_MAX_BYTES, durationSec);
   const segments: TranscriptSegment[] = [];
   let language: string | undefined;
   let partial: boolean | undefined, coverageSec: number | undefined;
+  let retriedFine = false;
   for (let k = 0; k < chunks.length; k++) {
     progress?.(chunks.length > 1
       ? { stage: 'asr_chunk', i: k + 1, n: chunks.length }
@@ -323,6 +328,15 @@ export async function transcribeBilibiliAudio(
     try {
       const r = await transcribe(chunks[k].blob);
       language ||= r.language;
+      // 无时间戳端点（整片收成一条 0 时长段）→ 45 分钟只有一个 0:00 锚点，章节吸附/
+      // 字幕跳转全废。长视频检测到后改细粒度重切——每片起始边界本来就是真实时间
+      if (!retriedFine && k === 0 && durationSec >= 300 && !r.segments.some(s => s.duration > 0)) {
+        retriedFine = true;
+        try {
+          const finer = splitFmp4(buf, ASR_FINE_BYTES, durationSec);
+          if (finer.length > chunks.length) { chunks = finer; k = -1; continue; }
+        } catch { /* 细切失败（非 fMP4 等）→ 保留单段结果，文本仍可用 */ }
+      }
       for (const s of r.segments) segments.push({ ...s, start: s.start + chunks[k].offsetSec });
     } catch (e) {
       // 中途分片失败（配额耗尽/网络中断）：已识别部分照常返回降级结果，

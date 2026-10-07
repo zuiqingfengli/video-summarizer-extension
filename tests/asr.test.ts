@@ -491,6 +491,54 @@ describe('transcribeBilibiliAudio（ASR 兜底集成）', () => {
     expect(t.partial).toBe(true);
     expect(t.coverageSec).toBe(200);
   });
+
+  // SenseVoice 类 text-only 响应：整片收成一条 0 时长段 → 长视频只剩 0:00 一个锚点。
+  // 自动细切后每片起始边界成为真实锚点（这里 6 段 700KB mdat → 细切 3 片，offset≈0/120/240）
+  const box = (type: string, payloadLen: number) => {
+    const b = new Uint8Array(8 + payloadLen);
+    new DataView(b.buffer).setUint32(0, 8 + payloadLen);
+    b.set([...type].map(c => c.charCodeAt(0)), 4);
+    return b;
+  };
+  const concat = (...parts: Uint8Array[]) => {
+    const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+    let o = 0; for (const p of parts) { out.set(p, o); o += p.length; }
+    return out;
+  };
+  const fineFmp4 = () => {
+    const mdat = 700 * 1024;
+    const pairs = Array.from({ length: 6 }, () => [box('moof', 10), box('mdat', mdat)]).flat();
+    return concat(box('ftyp', 100), box('moov', 200), ...pairs);
+  };
+  const fineFetcher = () => vi.fn(async (url: any) => {
+    const u = String(url);
+    if (u.includes('/web-interface/view')) return viewStub(1) as any;
+    if (u.includes('/playurl')) return playurlJson([{ bandwidth: 1, baseUrl: 'https://x/m.m4a' }], { timelength: 360_000 }) as any;
+    if (u === 'https://x/m.m4a') return { ok: true, blob: async () => new Blob([fineFmp4()]) } as any;
+    throw new Error('unexpected ' + u);
+  });
+
+  it('无时间戳响应（text-only 端点）→ 自动细切分片补回真实锚点', async () => {
+    const transcribe = vi.fn(async () => ({ segments: [{ start: 0, duration: 0, text: '整段文本' }] }));
+    const t = await transcribeBilibiliAudio('BV1', 1,
+      { asrEndpoint: 'e', asrApiKey: 'k', asrModel: 'm' }, fineFetcher() as any,
+      undefined, undefined, undefined, transcribe);
+    expect(transcribe).toHaveBeenCalledTimes(4); // 初片作废 + 细切 3 片
+    expect(t.segments).toHaveLength(3);
+    expect(t.segments[0].start).toBe(0);
+    expect(t.segments[1].start).toBeGreaterThan(100);
+    expect(t.segments[2].start).toBeGreaterThan(t.segments[1].start);
+  });
+
+  it('响应带时间戳 → 不触发细切（每片一转写）', async () => {
+    const transcribe = vi.fn(async () => ({ segments: [{ start: 0, duration: 300, text: 'timed' }] }));
+    const t = await transcribeBilibiliAudio('BV1', 1,
+      { asrEndpoint: 'e', asrApiKey: 'k', asrModel: 'm' }, fineFetcher() as any,
+      undefined, undefined, undefined, transcribe);
+    expect(transcribe).toHaveBeenCalledTimes(1);
+    expect(t.segments).toHaveLength(1);
+    expect(t.segments[0].duration).toBe(300);
+  });
 });
 
 describe('defaultFetchTranscript：NO_CAPTIONS → ASR 兜底', () => {
