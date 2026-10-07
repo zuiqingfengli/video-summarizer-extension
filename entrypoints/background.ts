@@ -18,8 +18,9 @@ export default defineBackground(() => {
       sendResponse({ ok: true });
       return true;
     }
-    // offscreen 长任务保活心跳——消息事件本身就在给 SW 续命，廉价响应即可
-    if (msg?.type === 'ASR_PING') {
+    // 保活心跳（offscreen 长任务 ASR_PING / 面板长请求 VS_PING）——
+    // 消息事件本身就在给 SW 续命，廉价响应即可
+    if (msg?.type === 'ASR_PING' || msg?.type === 'VS_PING') {
       sendResponse({ ok: true });
       return true;
     }

@@ -364,6 +364,17 @@ export class SummaryPanel {
     if (key) hint.textContent = t(key);
   }
 
+  // SW 保活：长请求期间每 20s 戳一次 runtime——MV3 下 SW 空闲 ~30s 即被回收，
+  // 本地 ASR 动辄几十分钟，SW 一死响应通道暴毙成「channel closed」裸错。
+  // PING 只负责投喂事件续命，SW 侧廉价应答；请求结束（成/败）即停
+  private sendRequest<T>(msg: any): Promise<T | undefined> {
+    const ping = setInterval(() => {
+      browser.runtime.sendMessage({ type: 'VS_PING' }).catch(() => {});
+    }, 20_000);
+    return (browser.runtime.sendMessage(msg) as Promise<T | undefined>)
+      .finally(() => clearInterval(ping));
+  }
+
   async summarize(regenerate = false) {
     if (this.destroyed) return;
     // 防并发：请求进行中不重复发起（避免重复付费调用）；重开的面板仅恢复 loading 态
@@ -374,7 +385,7 @@ export class SummaryPanel {
     this.showLoading();
     try {
       const payload = await this.getPayload(this.pickedTrack());
-      const res = await browser.runtime.sendMessage({ type: 'SUMMARIZE', regenerate, ...payload }) as SummarizeResponse | undefined;
+      const res = await this.sendRequest<SummarizeResponse>({ type: 'SUMMARIZE', regenerate, ...payload });
       if (this.destroyed) return;
       const sv = this.summaryView();
       if (!sv) return; // 面板已关闭；inFlight 在 finally 复位，结果直接丢弃
@@ -427,7 +438,7 @@ export class SummaryPanel {
     this.setActiveTab('mm');
     try {
       const payload = await this.getPayload(this.pickedTrack());
-      const res = await browser.runtime.sendMessage({ type: 'MINDMAP', ...payload }) as MindmapResponse | undefined;
+      const res = await this.sendRequest<MindmapResponse>({ type: 'MINDMAP', ...payload });
       if (this.destroyed) return;
       const v = this.mindmapView();
       if (!v) return;
@@ -462,7 +473,7 @@ export class SummaryPanel {
     if (list) list.innerHTML = '<div class="vs-skel"><span class="vs-sk" style="width:70%"></span><span class="vs-sk" style="width:85%"></span><span class="vs-sk" style="width:60%"></span></div>';
     try {
       const payload = await this.getPayload(this.pickedTrack());
-      const res = await browser.runtime.sendMessage({ type: 'GET_TRANSCRIPT', ...payload }) as TranscriptViewResponse | undefined;
+      const res = await this.sendRequest<TranscriptViewResponse>({ type: 'GET_TRANSCRIPT', ...payload });
       if (this.destroyed) return;
       const l = this.ccView()?.querySelector<HTMLElement>('.vs-cc-list');
       if (!l) return;
@@ -512,7 +523,7 @@ export class SummaryPanel {
   private async loadQaHistory() {
     try {
       const payload = await this.getPayload(this.pickedTrack());
-      const res = await browser.runtime.sendMessage({ type: 'GET_QA_HISTORY', ...payload }) as QaHistoryResponse | undefined;
+      const res = await this.sendRequest<QaHistoryResponse>({ type: 'GET_QA_HISTORY', ...payload });
       if (this.destroyed || !res?.ok) return;
       this.qaLoaded = true; // 仅成功置位：失败时下次切 tab 可重试
       if (!res.entries.length) return;
@@ -543,7 +554,7 @@ export class SummaryPanel {
     this.setBtnDisabled('.vs-exp', true);
     try {
       const payload = await this.getPayload(this.pickedTrack());
-      const res = await browser.runtime.sendMessage({ type: 'EXPORT', kind, ...payload }) as ExportResponse | undefined;
+      const res = await this.sendRequest<ExportResponse>({ type: 'EXPORT', kind, ...payload });
       if (this.destroyed) return;
       if (res?.ok) {
         this.download(res.filename, res.content, kind);
@@ -566,7 +577,7 @@ export class SummaryPanel {
     this.expInFlight = true;
     try {
       const payload = await this.getPayload(this.pickedTrack());
-      const res = await browser.runtime.sendMessage({ type: 'EXPORT', kind: 'md', ...payload }) as ExportResponse | undefined;
+      const res = await this.sendRequest<ExportResponse>({ type: 'EXPORT', kind: 'md', ...payload });
       if (this.destroyed) return;
       if (res?.ok) {
         await this.copyText(res.content);
@@ -621,7 +632,7 @@ export class SummaryPanel {
     this.expInFlight = true;
     try {
       const payload = await this.getPayload(this.pickedTrack());
-      const res = await browser.runtime.sendMessage({ type: 'SHARE', ...payload }) as ShareResponse | undefined;
+      const res = await this.sendRequest<ShareResponse>({ type: 'SHARE', ...payload });
       if (this.destroyed) return;
       if (res?.ok) {
         await this.copyText(res.url);
@@ -716,7 +727,7 @@ export class SummaryPanel {
   private async sendQuestion(q: string, item: HTMLElement) {
     try {
       const payload = await this.getPayload(this.pickedTrack());
-      const res = await browser.runtime.sendMessage({ type: 'ASK_VIDEO', question: q, ...payload }) as AskResponse | undefined;
+      const res = await this.sendRequest<AskResponse>({ type: 'ASK_VIDEO', question: q, ...payload });
       // item.isConnected：等待期间面板被关/视图被清则结果无处安放，丢弃
       if (this.destroyed || !item.isConnected) return;
       const a = item.querySelector<HTMLElement>('.vs-qa-a');
