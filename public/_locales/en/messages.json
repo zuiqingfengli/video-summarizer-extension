@@ -82,6 +82,8 @@
   "progAsrChunk": { "message": "Transcribing audio chunk $1/$2 (long video split)…", "placeholders": { "i": { "content": "$1" }, "n": { "content": "$2" } } },
   "progAsrModel": { "message": "Loading ASR model…" },
   "progAsrModelDl": { "message": "Downloading model files…" },
+  "progAsrInfer": { "message": "Transcribing audio (~$1 min elapsed; long videos on CPU take a while)…", "placeholders": { "min": { "content": "$1" } } },
+  "progAsrModelWait": { "message": "Loading ASR model ($1 min elapsed)…", "placeholders": { "min": { "content": "$1" } } },
   "progNotes": { "message": "Summarizing chunk $1/$2…", "placeholders": { "i": { "content": "$1" }, "n": { "content": "$2" } } },
   "progReduce": { "message": "Generating final summary…" },
   "labelCustomPrompt": { "message": "Custom instructions (optional)" },

@@ -353,9 +353,15 @@ export class SummaryPanel {
       return;
     }
     if (info.stage === 'asr_model') {
-      // delta 非空 = 真有字节在下载（文件名+%）；空 = 缓存命中只做加载/编译
-      hint.textContent = t(info.delta ? 'progAsrModelDl' : 'progAsrModel')
-        + (info.delta ? ` ${info.delta}` : '');
+      // delta 非空 = 真有字节在下载（文件名+%）；i>0 = 加载/编译已超 1 分钟
+      // （空 delta 且 i 缺失 = 缓存秒加载的普通进度帧，不重复刷新文案）
+      hint.textContent = info.delta
+        ? `${t('progAsrModelDl')} ${info.delta}`
+        : info.i ? t('progAsrModelWait', [String(info.i)]) : t('progAsrModel');
+      return;
+    }
+    if (info.stage === 'asr_infer') {
+      hint.textContent = t('progAsrInfer', [String(info.i ?? 0)]);
       return;
     }
     if (info.stage === 'asr') {

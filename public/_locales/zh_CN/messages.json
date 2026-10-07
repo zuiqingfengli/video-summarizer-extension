@@ -82,6 +82,8 @@
   "progAsrChunk": { "message": "正在语音识别 第 $1/$2 段音频（长视频分片）…", "placeholders": { "i": { "content": "$1" }, "n": { "content": "$2" } } },
   "progAsrModel": { "message": "正在加载识别模型…" },
   "progAsrModelDl": { "message": "正在下载模型文件…" },
+  "progAsrInfer": { "message": "正在识别音频（已用 $1 分钟，长视频 CPU 档要跑较久）…", "placeholders": { "min": { "content": "$1" } } },
+  "progAsrModelWait": { "message": "正在加载识别模型（已用 $1 分钟）…", "placeholders": { "min": { "content": "$1" } } },
   "progNotes": { "message": "正在总结第 $1/$2 段…", "placeholders": { "i": { "content": "$1" }, "n": { "content": "$2" } } },
   "progReduce": { "message": "正在汇总生成最终总结…" },
   "labelCustomPrompt": { "message": "自定义总结要求（可选）" },

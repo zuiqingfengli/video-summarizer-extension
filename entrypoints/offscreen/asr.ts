@@ -207,21 +207,40 @@ async function getZhInitIds(asr: any): Promise<number[] | undefined> {
   return zhInitIds ?? undefined;
 }
 
+// getPipeline 初始化 + Whisper 推理全程，transformers.js 只在下载时发进度——
+// 缓存命中后的编译/推理全静默，45min 音频 CPU 档要跑半小时+，面板会一直停在
+// 最后一条事件像是卡死。全程每 30s 报一次已用分钟数（模型期/推理期分阶段），
+// 顺带充当活性探针——计时器还在跳 = offscreen 没死
 async function transcribe(b64: string, model: string, tabId?: number, device?: string, lang?: string) {
-  const asr = await getPipeline(model, tabId, device);
-  const bytes = Uint8Array.from(atob(b64), c => c.charCodeAt(0));
-  const pcm = await decodeToPcm(bytes);
-  const out = await asr(pcm, {
-    sampling_rate: 16000,
-    return_timestamps: true,
-    chunk_length_s: 30,
-    stride_length_s: 5,
-    task: 'transcribe',
-    // 语种提示（B站传 zh）：噪声输入下约束解码器语种，抑制英文单词幻觉
-    ...(lang ? { language: lang } : {}),
-    // zh 时注入简体偏置提示词（失败则 undefined，不影响正常转写）
-    ...(lang === 'zh' ? { decoder_input_ids: await getZhInitIds(asr) } : {}),
-  });
+  const modelId = MODEL_IDS[model] ?? MODEL_IDS['whisper-base'];
+  const t0 = Date.now();
+  let phase: 'asr_model' | 'asr_infer' = 'asr_model';
+  const beat = setInterval(() => {
+    browser.runtime.sendMessage({
+      type: 'ASR_PROGRESS', tabId, model: modelId,
+      info: { stage: phase, i: Math.floor((Date.now() - t0) / 60000) },
+    }).catch(() => {});
+  }, 30_000);
+  let out: any;
+  try {
+    const asr = await getPipeline(model, tabId, device);
+    phase = 'asr_infer'; // 模型就绪→进入识别，面板文案随之切换
+    const bytes = Uint8Array.from(atob(b64), c => c.charCodeAt(0));
+    const pcm = await decodeToPcm(bytes);
+    out = await asr(pcm, {
+      sampling_rate: 16000,
+      return_timestamps: true,
+      chunk_length_s: 30,
+      stride_length_s: 5,
+      task: 'transcribe',
+      // 语种提示（B站传 zh）：噪声输入下约束解码器语种，抑制英文单词幻觉
+      ...(lang ? { language: lang } : {}),
+      // zh 时注入简体偏置提示词（失败则 undefined，不影响正常转写）
+      ...(lang === 'zh' ? { decoder_input_ids: await getZhInitIds(asr) } : {}),
+    });
+  } finally {
+    clearInterval(beat);
+  }
   const chunks: any[] = Array.isArray(out?.chunks) ? out.chunks : [];
   let raw = 0;
   const segments = chunks

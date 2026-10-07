@@ -35,7 +35,7 @@ export interface LLMProvider {
   stream?(p: Prompt, onDelta: (text: string) => void): Promise<string>;
 }
 // SW→content 进度/流式推送：面板据此更新骨架屏文案与实时输出
-export type ProgressStage = 'transcript' | 'asr' | 'asr_chunk' | 'asr_model' | 'notes' | 'reduce' | 'stream';
+export type ProgressStage = 'transcript' | 'asr' | 'asr_chunk' | 'asr_model' | 'asr_infer' | 'notes' | 'reduce' | 'stream';
 export interface ProgressInfo { stage: ProgressStage; i?: number; n?: number; delta?: string }
 export type ProgressReporter = (info: ProgressInfo) => void;
 export type ProviderMode = 'auto' | 'byok' | 'nano';
