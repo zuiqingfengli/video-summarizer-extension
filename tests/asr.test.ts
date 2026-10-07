@@ -317,6 +317,8 @@ describe('transcribeBilibiliAudio（ASR 兜底集成）', () => {
   const viewStub = (cid: number) => ({
     ok: true, json: async () => ({ code: 0, data: { pages: [{ cid }] } }),
   });
+  // 假音频也要体积合理——120s 视频音轨最低 ~64kbps，太小会触发下载截断防线
+  const audioBlob = () => new Blob([new Uint8Array(600_000)]);
 
   it('进度两段上报 + 产出 TranscriptResult', async () => {
     const progress = vi.fn();
@@ -324,7 +326,7 @@ describe('transcribeBilibiliAudio（ASR 兜底集成）', () => {
       const u = String(url);
       if (u.includes('/web-interface/view')) return viewStub(42) as any;
       if (u.includes('/playurl')) return playurlJson([{ bandwidth: 1, baseUrl: 'https://x/m.m4a' }]) as any;
-      if (u === 'https://x/m.m4a') return { ok: true, blob: async () => new Blob(['a']) } as any;
+      if (u === 'https://x/m.m4a') return { ok: true, blob: async () => audioBlob() } as any;
       return { ok: true, json: async () => ({ segments: [{ start: 0, end: 1, text: 'hi' }] }) } as any;
     });
     const t = await transcribeBilibiliAudio('BV1', 1, { asrEndpoint: 'https://e', asrApiKey: 'k', asrModel: 'm' }, fetcher as any, progress);
@@ -341,7 +343,7 @@ describe('transcribeBilibiliAudio（ASR 兜底集成）', () => {
       const u = String(url);
       if (u.includes('/web-interface/view')) return viewStub(777) as any;
       if (u.includes('/playurl')) { playurlUrls.push(u); return playurlJson([{ bandwidth: 1, baseUrl: 'https://x/m.m4a' }]) as any; }
-      if (u === 'https://x/m.m4a') return { ok: true, blob: async () => new Blob(['a']) } as any;
+      if (u === 'https://x/m.m4a') return { ok: true, blob: async () => audioBlob() } as any;
       return { ok: true, json: async () => ({ segments: [{ start: 0, end: 1, text: 'x' }] }) } as any;
     });
     await transcribeBilibiliAudio('BV1', 1, { asrEndpoint: 'e', asrApiKey: 'k', asrModel: 'm' }, fetcher as any);
@@ -415,7 +417,7 @@ describe('transcribeBilibiliAudio（ASR 兜底集成）', () => {
     expect(t.partial).toBe(true);
     expect(t.segments).toHaveLength(1); // 只有第 1 片的内容
     expect(t.segments[0].text).toBe('chunk1');
-    expect(t.coverageSec).toBeGreaterThan(30); // 覆盖到第 2 片起点附近
+    expect(t.coverageSec).toBe(10); // 末段终点——比失败片偏移更贴近真实覆盖
   });
 
   it('注入自定义转写器（本地 ASR）→ 走注入实现而非 Whisper 端点', async () => {
@@ -423,7 +425,7 @@ describe('transcribeBilibiliAudio（ASR 兜底集成）', () => {
       const u = String(url);
       if (u.includes('/web-interface/view')) return viewStub(42) as any;
       if (u.includes('/playurl')) return playurlJson([{ bandwidth: 1, baseUrl: 'https://x/m.m4a' }]) as any;
-      if (u === 'https://x/m.m4a') return { ok: true, blob: async () => new Blob(['a']) } as any;
+      if (u === 'https://x/m.m4a') return { ok: true, blob: async () => audioBlob() } as any;
       if (u.includes('/audio/transcriptions')) throw new Error('不应调用 Whisper 端点');
       throw new Error('unexpected ' + u);
     });
@@ -440,12 +442,54 @@ describe('transcribeBilibiliAudio（ASR 兜底集成）', () => {
       const u = String(url);
       if (u.includes('/web-interface/view')) return viewStub(1) as any;
       if (u.includes('/playurl')) return playurlJson([{ bandwidth: 1, baseUrl: 'https://x/m.m4a' }]) as any;
-      if (u === 'https://x/m.m4a') return { ok: true, blob: async () => new Blob(['a']) } as any;
+      if (u === 'https://x/m.m4a') return { ok: true, blob: async () => audioBlob() } as any;
       return { ok: false, status: 413, text: async () => 'quota' } as any;
     });
     await expect(transcribeBilibiliAudio('BV1', 1,
       { asrEndpoint: 'https://e', asrApiKey: 'k', asrModel: 'm' }, fetcher as any))
       .rejects.toMatchObject({ code: 'FETCH_FAILED' });
+  });
+
+  it('音频体积远低于时长应有量 → 判下载截断，直接报错', async () => {
+    // 600s 视频只下到 600KB（1KB/s）——连最低码率的零头都不够，必是截断
+    const fetcher = vi.fn(async (url: any) => {
+      const u = String(url);
+      if (u.includes('/web-interface/view')) return viewStub(1) as any;
+      if (u.includes('/playurl')) return playurlJson([{ bandwidth: 1, baseUrl: 'https://x/m.m4a' }], { timelength: 600_000 }) as any;
+      if (u === 'https://x/m.m4a') return { ok: true, blob: async () => audioBlob() } as any;
+      throw new Error('不应走到转写: ' + u);
+    });
+    await expect(transcribeBilibiliAudio('BV1', 1,
+      { asrEndpoint: 'e', asrApiKey: 'k', asrModel: 'm' }, fetcher as any))
+      .rejects.toMatchObject({ code: 'FETCH_FAILED', message: expect.stringContaining('截断') });
+  });
+
+  it('回归：转写覆盖仅开头几十秒（静默残片）→ 报错而非出"纯音乐"式总结', async () => {
+    // 完整大小但解码/转写只出前 39s——正是用户截图里"0:07-0:39 纯音乐"的成因
+    const fetcher = vi.fn(async (url: any) => {
+      const u = String(url);
+      if (u.includes('/web-interface/view')) return viewStub(1) as any;
+      if (u.includes('/playurl')) return playurlJson([{ bandwidth: 1, baseUrl: 'https://x/m.m4a' }], { timelength: 600_000 }) as any;
+      if (u === 'https://x/m.m4a') return { ok: true, blob: async () => new Blob([new Uint8Array(3_000_000)]) } as any;
+      return { ok: true, json: async () => ({ segments: [{ start: 7, end: 39, text: 'music' }] }) } as any;
+    });
+    await expect(transcribeBilibiliAudio('BV1', 1,
+      { asrEndpoint: 'e', asrApiKey: 'k', asrModel: 'm' }, fetcher as any))
+      .rejects.toMatchObject({ code: 'FETCH_FAILED', message: expect.stringContaining('仅转写出前 39 秒') });
+  });
+
+  it('覆盖中度缺失（<60% 时长）→ partial + coverageSec=末段终点', async () => {
+    const fetcher = vi.fn(async (url: any) => {
+      const u = String(url);
+      if (u.includes('/web-interface/view')) return viewStub(1) as any;
+      if (u.includes('/playurl')) return playurlJson([{ bandwidth: 1, baseUrl: 'https://x/m.m4a' }], { timelength: 600_000 }) as any;
+      if (u === 'https://x/m.m4a') return { ok: true, blob: async () => new Blob([new Uint8Array(3_000_000)]) } as any;
+      return { ok: true, json: async () => ({ segments: [{ start: 0, end: 200, text: 'x' }] }) } as any;
+    });
+    const t = await transcribeBilibiliAudio('BV1', 1,
+      { asrEndpoint: 'e', asrApiKey: 'k', asrModel: 'm' }, fetcher as any);
+    expect(t.partial).toBe(true);
+    expect(t.coverageSec).toBe(200);
   });
 });
 
@@ -473,7 +517,7 @@ describe('defaultFetchTranscript：NO_CAPTIONS → ASR 兜底', () => {
       if (u.includes('/audio/transcriptions')) {
         return { ok: true, json: async () => ({ segments: [{ start: 0, end: 1, text: 'ASR字幕' }] }) } as any;
       }
-      if (u === 'https://x/m.m4a') return { ok: true, blob: async () => new Blob(['a']) } as any;
+      if (u === 'https://x/m.m4a') return { ok: true, blob: async () => new Blob([new Uint8Array(600_000)]) } as any;
       throw new Error('unexpected ' + u);
     }));
     return calls;

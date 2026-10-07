@@ -248,6 +248,12 @@ export async function transcribeBilibiliAudio(
   const cid = page.cid;
   progress?.({ stage: 'asr', i: 1, n: 2 });
   const { blob, durationSec } = await fetchBilibiliAudio(bvid, cid, fetcher, pageFetch);
+  // 下载截断防线：B站音轨最低约 64kbps(≈8KB/s)，字节/秒不足一半几乎必为中途截断——
+  // 截断音频能正常解码出开头片段（如 40 秒片头音乐），放行会让 LLM 把残片当全片写"纯音乐"式总结
+  if (durationSec >= 60 && blob.size / durationSec < 4000) {
+    throw new VideoSummaryError('FETCH_FAILED',
+      `音频疑似下载截断：仅 ${(blob.size / 1048576).toFixed(1)}MB / 视频约 ${Math.round(durationSec / 60)} 分钟，请重试`);
+  }
   const chunks = splitFmp4(await blob.arrayBuffer(), ASR_MAX_BYTES, durationSec);
   const segments: TranscriptSegment[] = [];
   let language: string | undefined;
@@ -274,5 +280,19 @@ export async function transcribeBilibiliAudio(
     // Groq 免费档限 RPM——多片串行间隔 800ms，避免触发限流
     if (k + 1 < chunks.length) await new Promise(r2 => setTimeout(r2, 800));
   }
+  // 覆盖校验（长视频）：末段字幕终点远低于时长 = 解码静默截断（下全了但只解出开头片段）。
+  // 宁可明确报错，不让 LLM 把 30 秒残片当全片写出"纯音乐"式误导总结
+  const lastEnd = segments.reduce((m, s) => Math.max(m, s.start + s.duration), 0);
+  if (!partial && durationSec >= 300 && lastEnd > 0 && lastEnd < Math.min(90, durationSec * 0.2)) {
+    throw new VideoSummaryError('FETCH_FAILED',
+      `仅转写出前 ${Math.round(lastEnd)} 秒（视频约 ${Math.round(durationSec / 60)} 分钟）——音频解码疑似不完整，请重试或改用云端语音识别`);
+  }
+  // 中度缺失：按真实覆盖标 partial（不缓存残缺、调试行可见）；
+  // 抛异常路径的 coverageSec 也校正为末段终点——比失败片偏移更准确
+  if (!partial && durationSec >= 300 && lastEnd > 0 && lastEnd < durationSec * 0.6) {
+    partial = true;
+    coverageSec = lastEnd;
+  }
+  if (partial && lastEnd) coverageSec = lastEnd;
   return { videoId: bvid, title: '', trackKind: 'auto', language, segments, resolvedCid: cid, partial, coverageSec };
 }
