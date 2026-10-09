@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { ASR_MAX_BYTES, fetchBilibiliAudio, splitFmp4, transcribeWhisper, transcribeBilibiliAudio, makeTestWav, testAsrEndpoint } from '../lib/asr/bilibili';
+import { fetchBilibiliAudio, splitFmp4, transcribeWhisper, transcribeBilibiliAudio, makeTestWav, testAsrEndpoint } from '../lib/asr/bilibili';
 import { defaultFetchTranscript } from '../lib/summarize-service';
 import { DEFAULT_SETTINGS } from '../lib/settings';
 import type { Settings } from '../lib/types';
@@ -309,6 +309,35 @@ describe('transcribeWhisper', () => {
     const r = await transcribeWhisper(audio, asrSettings, fetcher as any);
     expect(r.segments[0].text).toBe('ok');
     expect(fetcher).toHaveBeenCalledTimes(2);
+  });
+
+  // retry-after: '0' 让退避为 0ms——测试不引入真实等待
+  const r429 = { ok: false, status: 429, headers: { get: () => '0' }, text: async () => 'rate limited' };
+
+  it('429 限流 → 按 Retry-After 退避后重试成功', async () => {
+    const fetcher = vi.fn()
+      .mockResolvedValueOnce(r429 as any)
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ segments: [{ start: 0, end: 1, text: 'ok' }] }) } as any);
+    const r = await transcribeWhisper(audio, asrSettings, fetcher as any);
+    expect(r.segments[0].text).toBe('ok');
+    expect(fetcher).toHaveBeenCalledTimes(2);
+  });
+
+  it('429 退避两轮仍限流 → FETCH_FAILED 报 429', async () => {
+    const fetcher = vi.fn(async () => r429 as any);
+    await expect(transcribeWhisper(audio, asrSettings, fetcher as any))
+      .rejects.toMatchObject({ code: 'FETCH_FAILED', message: expect.stringContaining('429') });
+    expect(fetcher).toHaveBeenCalledTimes(3); // 初次 + 2 轮退避
+  });
+
+  it('429 退避不挤占网络失败重试：先 429 后网络失败仍各按各的规则', async () => {
+    const fetcher = vi.fn()
+      .mockResolvedValueOnce(r429 as any)
+      .mockRejectedValueOnce(new TypeError('Failed to fetch'))
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ text: 'ok' }) } as any);
+    const r = await transcribeWhisper(audio, asrSettings, fetcher as any);
+    expect(r.segments[0].text).toBe('ok');
+    expect(fetcher).toHaveBeenCalledTimes(3);
   });
 });
 

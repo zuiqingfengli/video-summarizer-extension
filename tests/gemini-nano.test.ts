@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { GeminiNanoProvider, nanoAvailability, nanoComplete, createOffscreenSender } from '../lib/llm/gemini-nano';
+import { GeminiNanoProvider, nanoAvailability, nanoComplete, nanoStream, createOffscreenSender } from '../lib/llm/gemini-nano';
 import { VideoSummaryError } from '../lib/types';
 
 describe('nano core (injected LM)', () => {
@@ -71,7 +71,7 @@ describe('GeminiNanoProvider (injected sender)', () => {
     const send = vi.fn(async () => ({ ok: true, text: 'R' }));
     const out = await new GeminiNanoProvider(send).complete({ system: 'sys', user: 'usr' });
     expect(out).toBe('R');
-    expect(send).toHaveBeenCalledWith('complete', { system: 'sys', user: 'usr' });
+    expect(send).toHaveBeenCalledWith('complete', { system: 'sys', user: 'usr' }, undefined);
   });
   it('complete throws LLM_FAILED on error response or empty text', async () => {
     await expect(mk(() => ({ ok: false, error: 'busy' })).complete({ system: 's', user: 'u' }))
@@ -190,5 +190,124 @@ describe('GeminiNanoProvider error-code restore & cleanup', () => {
     const err = new VideoSummaryError('LLM_FAILED', 'Nano 调用超时');
     const p = new GeminiNanoProvider(vi.fn(async () => { throw err; }) as Sender);
     await expect(p.complete({ system: 's', user: 'u' })).rejects.toBe(err); // 同一实例，不包装
+  });
+});
+
+describe('nanoStream (injected LM)', () => {
+  const fakeLM = (session: any) => ({ create: vi.fn(async () => session), availability: async () => 'readily' });
+
+  it('增量语义：逐 chunk 上抛 delta，返回拼接全文', async () => {
+    const chunks = (async function* () { yield 'He'; yield 'llo'; yield ' world'; })();
+    const session = { promptStreaming: vi.fn(() => chunks), destroy: vi.fn() };
+    const deltas: string[] = [];
+    const out = await nanoStream(fakeLM(session), { system: 'S', user: 'U' }, d => deltas.push(d));
+    expect(out).toBe('Hello world');
+    expect(deltas).toEqual(['He', 'llo', ' world']);
+    expect(session.destroy).toHaveBeenCalled();
+  });
+
+  it('累计前缀语义：按前缀剥离重复部分（Chrome 版本间语义不定）', async () => {
+    const chunks = (async function* () { yield 'He'; yield 'Hello'; yield 'Hello!'; })();
+    const session = { promptStreaming: vi.fn(() => chunks), destroy: vi.fn() };
+    const deltas: string[] = [];
+    const out = await nanoStream(fakeLM(session), { system: 'S', user: 'U' }, d => deltas.push(d));
+    expect(out).toBe('Hello!');
+    expect(deltas).toEqual(['He', 'llo', '!']);
+  });
+
+  it('无 promptStreaming 的老 API → 退化一次性 prompt，整段单次上抛', async () => {
+    const session = { prompt: vi.fn(async () => 'FULL'), destroy: vi.fn() }; // 无 promptStreaming
+    const deltas: string[] = [];
+    const out = await nanoStream(fakeLM(session), { system: 'S', user: 'U' }, d => deltas.push(d));
+    expect(out).toBe('FULL');
+    expect(deltas).toEqual(['FULL']);
+    expect(session.prompt).toHaveBeenCalledWith('U');
+  });
+
+  it('流中途抛错 → session 仍销毁', async () => {
+    const chunks = (async function* () { yield 'a'; throw new Error('gen died'); })();
+    const session = { promptStreaming: vi.fn(() => chunks), destroy: vi.fn() };
+    await expect(nanoStream(fakeLM(session), { system: 'S', user: 'U' }, () => {})).rejects.toThrow('gen died');
+    expect(session.destroy).toHaveBeenCalled();
+  });
+});
+
+describe('GeminiNanoProvider.stream', () => {
+  it('send kind=stream，onDelta 第三参透传，返回 res.text', async () => {
+    const send = vi.fn(async (_k: string, _p: any, onDelta?: (t: string) => void) => {
+      onDelta?.('a'); onDelta?.('b');
+      return { ok: true, text: 'ab' };
+    });
+    const deltas: string[] = [];
+    const out = await new GeminiNanoProvider(send as any).stream({ system: 's', user: 'u' }, d => deltas.push(d));
+    expect(out).toBe('ab');
+    expect(deltas).toEqual(['a', 'b']);
+    expect(send).toHaveBeenCalledWith('stream', { system: 's', user: 'u' }, expect.any(Function));
+  });
+
+  it('offscreen 错误载荷 → 还原 VideoSummaryError.code', async () => {
+    const send = vi.fn(async () => ({ ok: false, error: 'quota', code: 'FETCH_FAILED' }));
+    await expect(new GeminiNanoProvider(send as any).stream({ system: 's', user: 'u' }, () => {}))
+      .rejects.toMatchObject({ code: 'FETCH_FAILED' });
+  });
+});
+
+describe('createOffscreenSender stream (injected port)', () => {
+  let savedChrome: any;
+  beforeEach(() => { savedChrome = (globalThis as any).chrome; (globalThis as any).chrome = {}; });
+  afterEach(() => { (globalThis as any).chrome = savedChrome; });
+
+  const fakePort = () => {
+    const l: { msg?: (ev: any) => void; dc?: () => void } = {};
+    return {
+      l,
+      onMessage: { addListener: (cb: any) => { l.msg = cb; } },
+      onDisconnect: { addListener: (cb: any) => { l.dc = cb; } },
+      postMessage: vi.fn(),
+      disconnect: vi.fn(),
+    };
+  };
+
+  it('port 上行 delta/result：delta 逐帧回调，result 帧 resolve', async () => {
+    const port = fakePort();
+    const connect = vi.fn(() => port);
+    const send = createOffscreenSender({ connect } as any);
+    const deltas: string[] = [];
+    const p = send('stream', { system: 's', user: 'u' }, d => deltas.push(d));
+    await new Promise(r => setTimeout(r, 0)); // 让 ensureDocument→connect→listener 链跑完
+    port.l.msg?.({ type: 'delta', delta: 'x' });
+    port.l.msg?.({ type: 'result', res: { ok: true, text: 'xyz' } });
+    expect(await p).toEqual({ ok: true, text: 'xyz' });
+    expect(deltas).toEqual(['x']);
+    expect(port.postMessage).toHaveBeenCalledWith({ target: 'nano-offscreen', kind: 'stream', prompt: { system: 's', user: 'u' } });
+    expect(port.disconnect).toHaveBeenCalled();
+  });
+
+  it('首帧前断开 → 连接类错误可重试（重建 port）', async () => {
+    const ports = [fakePort(), fakePort()];
+    const connect = vi.fn()
+      .mockReturnValueOnce(ports[0])
+      .mockReturnValueOnce(ports[1]);
+    const send = createOffscreenSender({ connect, retryDelays: [1] } as any);
+    const deltas: string[] = [];
+    const p = send('stream', { system: 's', user: 'u' }, d => deltas.push(d));
+    await new Promise(r => setTimeout(r, 0));
+    ports[0].l.dc?.(); // 首帧前断 → 重试
+    await new Promise(r => setTimeout(r, 5)); // 等 retry delay
+    ports[1].l.msg?.({ type: 'result', res: { ok: true, text: 'R' } });
+    expect(await p).toEqual({ ok: true, text: 'R' });
+    expect(connect).toHaveBeenCalledTimes(2);
+  });
+
+  it('收过 delta 后断开 → 不重试（防止增量重放）', async () => {
+    const port = fakePort();
+    const connect = vi.fn(() => port);
+    const send = createOffscreenSender({ connect, retryDelays: [1, 1, 1] } as any);
+    const p = send('stream', { system: 's', user: 'u' }, () => {});
+    await new Promise(r => setTimeout(r, 0));
+    port.l.msg?.({ type: 'delta', delta: 'x' });
+    port.l.dc?.();
+    await expect(p).rejects.toThrow('disconnected');
+    expect(connect).toHaveBeenCalledTimes(1);
   });
 });

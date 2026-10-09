@@ -1,8 +1,10 @@
 import { defineBackground } from 'wxt/sandbox';
 import { browser } from 'wxt/browser';
-import { handleAsk, handleExport, handleGetQaHistory, handleGetTranscript, handleMindmap, handleShare, handleSummarize, type AskRequest, type ExportRequest, type MindmapRequest, type ShareRequest, type SummarizeRequest } from '../lib/summarize-service';
+import { handleAsk, handleExport, handleGetQaHistory, handleGetTranscript, handleMindmap, handleShare, handleSummarize } from '../lib/summarize-service';
 import { getSettings, saveSettings } from '../lib/settings';
 import { createProgressSender } from '../lib/progress';
+import { recordOutcome } from '../lib/diagnostics';
+import { MT, NANO_TARGET, type RuntimeMessage } from '../lib/messages';
 
 export default defineBackground(() => {
   // —— SW 自建续命（闹钟版）——
@@ -24,15 +26,18 @@ export default defineBackground(() => {
     void browser.alarms.clear(KEEPALIVE[0]);
     void browser.alarms.clear(KEEPALIVE[1]);
   };
-  // 会跑几十秒~几十分钟的消息类型——SW 保活覆盖其全程
-  const LONG_OPS = new Set(['SUMMARIZE', 'MINDMAP', 'GET_TRANSCRIPT', 'ASK_VIDEO', 'GET_QA_HISTORY', 'EXPORT', 'SHARE']);
+  // 会跑几十秒~几十分钟的消息类型——SW 保活覆盖其全程。
+  // GET_QA_HISTORY 只是 storage 读（毫秒级），不该触发续命闹钟
+  const LONG_OPS = new Set<string>([MT.SUMMARIZE, MT.MINDMAP, MT.GET_TRANSCRIPT, MT.ASK_VIDEO, MT.EXPORT, MT.SHARE]);
 
-  browser.runtime.onMessage.addListener((msg: any, _sender, sendResponse) => {
+  // 线上消息是 unknown：运行时校验前按协议形状收窄，后续 switch 享受联合判别
+  browser.runtime.onMessage.addListener((msg: unknown, _sender, sendResponse) => {
+    const m = msg as (RuntimeMessage & { target?: string }) | undefined;
     // 交给 offscreen 文档处理：不同步返回 true、也不响应——避免抢占响应通道。
     // polyfill 类型要求监听器一致返回 true，这里实际想返回 undefined，故用 never 收窄。
-    if (msg?.target === 'nano-offscreen') return undefined as never;
+    if (m?.target === NANO_TARGET) return undefined as never;
     // 保活心跳（面板长请求 VS_PING）——消息事件本身就在给 SW 续命，廉价响应即可
-    if (msg?.type === 'VS_PING') {
+    if (m?.type === MT.VS_PING) {
       sendResponse({ ok: true });
       return true;
     }
@@ -45,7 +50,7 @@ export default defineBackground(() => {
       let start = 0, total = Infinity;
       while (start < total) {
         const res: any = await browser.tabs.sendMessage(tabId, {
-          type: 'FETCH_AUDIO', url, start, end: start + SLICE - 1,
+          type: MT.FETCH_AUDIO, url, start, end: start + SLICE - 1,
         });
         if (!res?.ok) {
           // 已有分片后 416（越界）= 文件尾——畸形 206（缺 Content-Range）时的安全收尾
@@ -63,49 +68,58 @@ export default defineBackground(() => {
       return new Blob(parts);
     };
     const deps = { fetchAudio };
-    const isLong = LONG_OPS.has(msg?.type);
+    // 诊断：handler 统一经 errorResult 返回 {ok:false, code, message}——
+    // 在分发层按 ok 记账，5 个有外部接口的操作全覆盖且 handler 零改动
+    const diagged = async <T extends { ok?: boolean; code?: string; message?: string }>(path: string, p: Promise<T>): Promise<T> => {
+      const r = await p;
+      void recordOutcome(browser.storage.local, path, r?.ok === true,
+        r?.ok === false ? { code: r.code, message: r.message } : undefined);
+      return r;
+    };
+    const isLong = !!m && LONG_OPS.has(m.type);
     if (isLong) startKeepalive();
     (async () => {
       try {
-        switch (msg?.type) {
-          case 'SUMMARIZE': {
+        // case 判别后 m 收窄为对应消息成员——handler 不再需要 as 断言
+        switch (m?.type) {
+          case MT.SUMMARIZE: {
             // 进度/流式增量经 PROGRESS 消息推回发起标签页（面板渲染骨架屏文案与实时输出）；
             // delta 合并发送防消息洪泛，响应前 flush 排空残 buffer
             const sender = tabId === undefined ? undefined : createProgressSender(
-              info => browser.tabs.sendMessage(tabId, { type: 'PROGRESS', ...info }).catch(() => {}));
+              info => browser.tabs.sendMessage(tabId, { type: MT.PROGRESS, ...info }).catch(() => {}));
             try {
-              sendResponse(await handleSummarize(msg as SummarizeRequest, deps, sender?.report));
+              sendResponse(await diagged(`sum.${m.source}`, handleSummarize(m, deps, sender?.report)));
             } finally {
               sender?.flush();
             }
             break;
           }
-          case 'ASK_VIDEO':
-            sendResponse(await handleAsk(msg as AskRequest, deps));
+          case MT.ASK_VIDEO:
+            sendResponse(await diagged(`ask.${m.source}`, handleAsk(m, deps)));
             break;
-          case 'GET_QA_HISTORY':
-            sendResponse(await handleGetQaHistory(msg as AskRequest, deps));
+          case MT.GET_QA_HISTORY:
+            sendResponse(await handleGetQaHistory(m, deps));
             break;
-          case 'GET_TRANSCRIPT':
-            sendResponse(await handleGetTranscript(msg as SummarizeRequest, deps));
+          case MT.GET_TRANSCRIPT:
+            sendResponse(await diagged(`tr.${m.source}`, handleGetTranscript(m, deps)));
             break;
-          case 'MINDMAP':
-            sendResponse(await handleMindmap(msg as MindmapRequest, deps));
+          case MT.MINDMAP:
+            sendResponse(await diagged(`mm.${m.source}`, handleMindmap(m, deps)));
             break;
-          case 'EXPORT':
-            sendResponse(await handleExport(msg as ExportRequest, deps));
+          case MT.EXPORT:
+            sendResponse(await handleExport(m, deps));
             break;
-          case 'SHARE':
-            sendResponse(await handleShare(msg as ShareRequest, deps));
+          case MT.SHARE:
+            sendResponse(await diagged('share', handleShare(m, deps)));
             break;
-          case 'GET_SETTINGS':
+          case MT.GET_SETTINGS:
             sendResponse({ ok: true, settings: await getSettings() });
             break;
-          case 'OPEN_OPTIONS':
+          case MT.OPEN_OPTIONS:
             await browser.runtime.openOptionsPage();
             sendResponse({ ok: true });
             break;
-          case 'CLEAR_CACHE': {
+          case MT.CLEAR_CACHE: {
             // 只清 sum:/mm:/tr: 前缀的缓存键，保留 settings 等非缓存数据；
             // qa: 是用户问答历史（资产不是缓存），"清缓存"不应连坐删掉——
             // 跨视频数量治理由 appendQaHistory 自带上限负责
@@ -116,11 +130,11 @@ export default defineBackground(() => {
             sendResponse({ ok: true, cleared: keys.length });
             break;
           }
-          case 'SAVE_SETTINGS':
+          case MT.SAVE_SETTINGS:
             // 注意：permissions.request 不能在 service worker 中调用（Chrome 要求
             // 用户手势上下文的扩展页面）。origin 权限申请由 options 页在保存按钮
             // click handler 中直接调用 ensureEndpointPermission 完成。
-            await saveSettings(msg.settings);
+            await saveSettings(m.settings);
             sendResponse({ ok: true });
             break;
           default:
@@ -140,14 +154,14 @@ export default defineBackground(() => {
     if (cmd !== 'toggle-panel') return;
     const [tab] = await browser.tabs.query({ active: true, currentWindow: true });
     if (!tab?.id) return;
-    try { await browser.tabs.sendMessage(tab.id, { type: 'TOGGLE_PANEL' }); } catch {}
+    try { await browser.tabs.sendMessage(tab.id, { type: MT.TOGGLE_PANEL }); } catch {}
   });
 
   // 工具栏图标点击 = Alt+S 的另一入口（action 无 popup 才有 onClicked）；
   // 点击 tab 无 content script（chrome://、商店、其他站）时静默失败
   browser.action.onClicked.addListener(tab => {
     if (tab?.id === undefined) return;
-    void browser.tabs.sendMessage(tab.id, { type: 'TOGGLE_PANEL' }).catch(() => {});
+    void browser.tabs.sendMessage(tab.id, { type: MT.TOGGLE_PANEL }).catch(() => {});
   });
 
   // 首次安装直接开设置页——不配 BYOK 或 Nano 不可用时插件无法工作，

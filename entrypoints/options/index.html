@@ -1,4 +1,4 @@
-<!doctype html><html><head><meta charset="utf-8"><title>Options</title>
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>Options</title>
 <style>
 :root{--bg:#fff;--fg:#171717;--muted:#6b7280;--border:#e8e8e8;--card:#f7f7f8;--hover:#efefef;--accent:#2563eb;--err:#b91c1c;--ok:#059669}
 @media (prefers-color-scheme:dark){
@@ -36,9 +36,16 @@ button.ghost:hover{background:var(--hover);opacity:1}
 #history .hdel:hover{background:var(--hover);color:var(--err);opacity:1}
 #history{overflow-x:hidden}
 #history .hrow{min-width:0}
-#history .empty{color:var(--muted);padding:8px 0;font-size:13px}
+#history .empty,#diag .empty{color:var(--muted);padding:8px 0;font-size:13px}
+#diag .drow{display:flex;align-items:baseline;gap:8px;padding:5px 0;border-bottom:1px solid var(--border);font-size:12px}
+#diag .drow:last-child{border-bottom:0}
+#diag .dpath{flex:none;font-weight:600;min-width:88px}
+#diag .dstat{flex:none;color:var(--muted)}
+#diag .dstat .dfail{color:var(--err);font-weight:600}
+#diag .dmeta{flex:none;color:var(--muted)}
+#diag .dmsg{flex:1;min-width:0;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 </style></head><body>
-<h1 data-i18n="extName"></h1>
+<h1 data-i18n="extName">视频总结</h1>
 <p class="sub" data-i18n="optSub"></p>
 <fieldset><legend data-i18n="optProviderMode"></legend>
 <label><input type="radio" name="mode" value="auto"> <span data-i18n="modeAuto"></span></label>
@@ -91,12 +98,16 @@ button.ghost:hover{background:var(--hover);opacity:1}
 </div>
 </fieldset>
 <div class="btnrow">
-<button id="save" data-i18n="btnSave"></button>
-<button id="clearCache" class="ghost" data-i18n="btnClearCache"></button>
+<button id="save" type="button" data-i18n="btnSave"></button>
+<button id="clearCache" type="button" class="ghost" data-i18n="btnClearCache"></button>
 <span id="status"></span>
 </div>
 <p class="hint" data-i18n="hintClearCache"></p>
 <fieldset><legend data-i18n="optHistory"></legend>
 <div id="history"><p class="empty" data-i18n="loading"></p></div>
+</fieldset>
+<fieldset><legend data-i18n="optDiag"></legend>
+<div id="diag"><p class="empty" data-i18n="loading"></p></div>
+<div class="btnrow" style="margin-top:10px"><button id="diagClear" type="button" class="ghost" data-i18n="btnDiagClear"></button></div>
 </fieldset>
 <script type="module" src="./main.ts"></script></body></html>

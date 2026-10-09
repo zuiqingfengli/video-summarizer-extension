@@ -3,7 +3,9 @@ import { DEFAULT_SETTINGS, endpointOrigin, ensureEndpointPermission } from '../.
 import { testAsrEndpoint } from '../../lib/asr/bilibili';
 import { testChatEndpoint } from '../../lib/llm/openai-compat';
 import { deleteHistoryEntry, listHistory } from '../../lib/history';
+import { clearDiag, loadDiag } from '../../lib/diagnostics';
 import { t } from '../../lib/i18n';
+import { MT } from '../../lib/messages';
 import type { Settings } from '../../lib/types';
 
 // Chrome 只在 manifest 里自动替换 __MSG_——HTML 页面需 JS 自行填充（data-i18n 约定）
@@ -25,7 +27,7 @@ function showStatus(text: string, color = '#059669') {
 }
 
 async function load() {
-  const res = await browser.runtime.sendMessage({ type: 'GET_SETTINGS' }) as { settings?: Partial<Settings> };
+  const res = await browser.runtime.sendMessage({ type: MT.GET_SETTINGS }) as { settings?: Partial<Settings> };
   const s: Settings = { ...DEFAULT_SETTINGS, ...res?.settings };
   (document.querySelector(`input[name=mode][value=${s.providerMode}]`) as HTMLInputElement).checked = true;
   $('endpoint').value = s.endpoint;
@@ -142,7 +144,7 @@ $('save').addEventListener('click', async () => {
       const granted = await ensureEndpointPermission(settings.asrEndpoint);
       if (!granted) permissionNote = t('warnPerm');
     }
-    const res = await browser.runtime.sendMessage({ type: 'SAVE_SETTINGS', settings }) as { ok?: boolean } | undefined;
+    const res = await browser.runtime.sendMessage({ type: MT.SAVE_SETTINGS, settings }) as { ok?: boolean } | undefined;
     if (!res?.ok) {
       showStatus(t('errSave'), '#dc2626');
       return;
@@ -159,7 +161,7 @@ $('clearCache').addEventListener('click', async () => {
   const btn = $('clearCache') as unknown as HTMLButtonElement;
   btn.disabled = true;
   try {
-    const res = await browser.runtime.sendMessage({ type: 'CLEAR_CACHE' }) as { ok?: boolean; cleared?: number } | undefined;
+    const res = await browser.runtime.sendMessage({ type: MT.CLEAR_CACHE }) as { ok?: boolean; cleared?: number } | undefined;
     showStatus(res?.ok ? t('clearedN', String(res.cleared ?? 0)) : t('errClear'), res?.ok ? '#059669' : '#dc2626');
     void renderHistory();
   } finally {
@@ -235,5 +237,78 @@ async function renderHistory() {
   }
 }
 
+// 诊断区：计数与失败详情一律 textContent（err.message 来自外部端点，属不可信文本）
+const DIAG_OP: Record<string, string> = { sum: 'diagOpSum', tr: 'diagOpTr', ask: 'diagOpAsk', mm: 'diagOpMm', share: 'diagOpShare' };
+function diagPathLabel(path: string): string {
+  const [op, src] = path.split('.');
+  const opText = DIAG_OP[op] ? t(DIAG_OP[op]) : op;
+  const srcText = src === 'bilibili' ? t('srcBili') : src === 'youtube' ? 'YouTube' : (src ?? '');
+  return srcText ? `${opText} · ${srcText}` : opText;
+}
+async function renderDiag() {
+  const box = $('diag');
+  try {
+    const d = await loadDiag(browser.storage.local);
+    box.textContent = '';
+    const paths = Object.keys(d.counters).sort();
+    if (!paths.length) {
+      const p = document.createElement('p');
+      p.className = 'empty';
+      p.textContent = t('diagEmpty');
+      box.appendChild(p);
+      return;
+    }
+    for (const path of paths) {
+      const c = d.counters[path];
+      const row = document.createElement('div');
+      row.className = 'drow';
+      const lp = document.createElement('span');
+      lp.className = 'dpath';
+      lp.textContent = diagPathLabel(path);
+      const st = document.createElement('span');
+      st.className = 'dstat';
+      st.textContent = `${c.ok} ${t('diagOk')} / `;
+      const f = document.createElement('span');
+      f.className = 'dfail';
+      f.textContent = String(c.fail);
+      st.appendChild(f);
+      st.appendChild(document.createTextNode(` ${t('diagFail')}`));
+      row.append(lp, st);
+      box.appendChild(row);
+    }
+    if (d.recent.length) {
+      const cap = document.createElement('p');
+      cap.className = 'hint';
+      cap.textContent = t('diagRecent');
+      box.appendChild(cap);
+      for (const e of d.recent) {
+        const row = document.createElement('div');
+        row.className = 'drow';
+        const meta = document.createElement('span');
+        meta.className = 'dmeta';
+        meta.textContent = new Date(e.at).toLocaleString(browser.i18n.getUILanguage(), { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
+        const lp = document.createElement('span');
+        lp.className = 'dpath';
+        lp.style.minWidth = '0';
+        lp.textContent = diagPathLabel(e.path);
+        const msg = document.createElement('span');
+        msg.className = 'dmsg';
+        msg.textContent = e.code ? `[${e.code}] ${e.msg}` : e.msg;
+        msg.title = msg.textContent;
+        row.append(meta, lp, msg);
+        box.appendChild(row);
+      }
+    }
+  } catch {
+    box.textContent = t('diagEmpty');
+  }
+}
+$('diagClear').addEventListener('click', async () => {
+  await clearDiag(browser.storage.local);
+  void renderDiag();
+  showStatus(t('diagCleared'));
+});
+
 void load();
 void renderHistory();
+void renderDiag();

@@ -98,5 +98,17 @@
   "labelAsrEndpoint": { "message": "ASR Endpoint" },
   "labelAsrApiKey": { "message": "ASR API Key" },
   "labelAsrModel": { "message": "ASR model" },
-  "hintAsr": { "message": "Groq is free but blocks some regions (403 Forbidden). SiliconFlow works without a proxy in CN and has strong Chinese ASR. Only used when a video has no captions" }
+  "hintAsr": { "message": "Groq is free but blocks some regions (403 Forbidden). SiliconFlow works without a proxy in CN and has strong Chinese ASR. Only used when a video has no captions" },
+  "optDiag": { "message": "Diagnostics" },
+  "diagEmpty": { "message": "No diagnostics yet — per-path success/failure counts appear here" },
+  "diagRecent": { "message": "Recent failures" },
+  "diagOk": { "message": "ok" },
+  "diagFail": { "message": "failed" },
+  "diagOpSum": { "message": "Summary" },
+  "diagOpTr": { "message": "Transcript" },
+  "diagOpAsk": { "message": "Q&A" },
+  "diagOpMm": { "message": "Mindmap" },
+  "diagOpShare": { "message": "Share" },
+  "btnDiagClear": { "message": "Clear diagnostics" },
+  "diagCleared": { "message": "Diagnostics cleared" }
 }

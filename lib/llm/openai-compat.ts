@@ -1,5 +1,6 @@
 import type { LLMProvider, Prompt } from '../types';
 import { VideoSummaryError } from '../types';
+import { retryAfterMs, sleep } from '../http';
 
 // 兼容 OpenAI /chat/completions 协议的 BYOK provider（DeepSeek、OpenAI、各类网关等）
 export class OpenAICompatProvider implements LLMProvider {
@@ -21,20 +22,29 @@ export class OpenAICompatProvider implements LLMProvider {
     });
   }
   private async post(url: string, system: string, user: string, stream: boolean, timeout: number): Promise<Response> {
-    try {
-      // 必须取出再裸调：this.fetcher() 会让 this=provider 实例，
-      // 原生 fetch 要求 this 是 WorkerGlobalScope/Window，否则抛 Illegal invocation
-      const fetcher = this.fetcher;
-      return await fetcher(url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${this.cfg.apiKey}` },
-        body: this.buildBody(system, user, stream),
-        signal: AbortSignal.timeout(timeout), // Chrome 103+；超时抛 AbortError，落入下方 catch 归一化为 LLM_FAILED
-      });
-    } catch (e) {
-      if (e instanceof VideoSummaryError) throw e; // 注入的 fetcher 已归类时不再重复包装
-      // 网络层异常（断网、CORS、DNS、超时）统一归类 LLM_FAILED，避免被上层兜底成 FETCH_FAILED
-      throw new VideoSummaryError('LLM_FAILED', `LLM 网络请求失败: ${String((e as Error)?.message ?? e).slice(0, 200)}`);
+    // 429 限流至多退避两轮（尊重 Retry-After）——BYOK 端点 RPM 限制常见，
+    // 直接抛错会让一次普通总结因瞬时超限失败
+    for (let rlRetries = 0; ; rlRetries++) {
+      try {
+        // 必须取出再裸调：this.fetcher() 会让 this=provider 实例，
+        // 原生 fetch 要求 this 是 WorkerGlobalScope/Window，否则抛 Illegal invocation
+        const fetcher = this.fetcher;
+        const res = await fetcher(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${this.cfg.apiKey}` },
+          body: this.buildBody(system, user, stream),
+          signal: AbortSignal.timeout(timeout), // Chrome 103+；超时抛 AbortError，落入下方 catch 归一化为 LLM_FAILED
+        });
+        if (res.status === 429 && rlRetries < 2) {
+          await sleep(retryAfterMs(res, rlRetries));
+          continue;
+        }
+        return res;
+      } catch (e) {
+        if (e instanceof VideoSummaryError) throw e; // 注入的 fetcher 已归类时不再重复包装
+        // 网络层异常（断网、CORS、DNS、超时）统一归类 LLM_FAILED，避免被上层兜底成 FETCH_FAILED
+        throw new VideoSummaryError('LLM_FAILED', `LLM 网络请求失败: ${String((e as Error)?.message ?? e).slice(0, 200)}`);
+      }
     }
   }
   private async checkOk(res: Response) {
@@ -90,8 +100,9 @@ export class OpenAICompatProvider implements LLMProvider {
         // SSE 事件以空行分隔；兼容 \n\n 与 \r\n\r\n（部分网关/代理会发 CRLF，
         // 只认 \n\n 时事件永不切分、流式假死）。data: 行聚合增量内容，
         // [DONE] 或半行 JSON 容错跳过
-        let m: RegExpExecArray | null;
-        while ((m = /\r?\n\r?\n/.exec(buf))) {
+        for (;;) {
+          const m = /\r?\n\r?\n/.exec(buf);
+          if (!m) break;
           const ev = buf.slice(0, m.index); buf = buf.slice(m.index + m[0].length);
           eatEvent(ev);
         }

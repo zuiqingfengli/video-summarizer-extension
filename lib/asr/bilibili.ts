@@ -2,6 +2,7 @@ import type { ProgressReporter, Settings, TranscriptResult, TranscriptSegment } 
 import { VideoSummaryError } from '../types';
 import { resolveBilibiliPage } from '../extractors/bilibili';
 import { fetchWbiPlayurlData } from '../extractors/bilibili-wbi';
+import { retryAfterMs, sleep } from '../http';
 
 // Groq Whisper 单请求上限 25MB；低码率音频 ~0.5-1MB/分钟，留 1MB 余量
 export const ASR_MAX_BYTES = 24 * 1024 * 1024;
@@ -186,10 +187,13 @@ export async function transcribeWhisper(
   const url = `${String(settings.asrEndpoint ?? '').replace(/\/+$/, '')}/audio/transcriptions`;
   const host = (() => { try { return new URL(url).host; } catch { return url.slice(0, 60) || '(空端点)'; } })();
   // 网络层失败（Failed to fetch：端点不可达/代理断流）重试一次——上传 8MB 分片
-  // 走代理时偶发 socket 级中断，重试成本远低于整段重来
+  // 走代理时偶发 socket 级中断，重试成本远低于整段重来。
+  // 429 限流另行退避：尊重 Retry-After（缺失回退指数档）至多两轮——ASR 多分片
+  // 场景 RPM 是常态限制，直接把 429 抛给用户意味着整段转写前功尽弃
   let res: Response | null = null;
   let netErr = '';
-  for (let attempt = 1; attempt <= 2; attempt++) {
+  let netRetried = false, rlRetries = 0;
+  for (;;) {
     try {
       res = await fetcher(url, {
         method: 'POST',
@@ -197,11 +201,19 @@ export async function transcribeWhisper(
         body: fd,
         signal: AbortSignal.timeout(300_000), // 长音频转写可能要几分钟
       });
-      break;
     } catch (e) {
       netErr = String((e as Error)?.message ?? e).slice(0, 200);
-      if (attempt < 2) await new Promise(r => setTimeout(r, 1500));
+      res = null;
+      if (!netRetried) { netRetried = true; await sleep(1500); continue; }
+      break;
     }
+    if (res.status === 429 && rlRetries < 2) {
+      rlRetries++;
+      await sleep(retryAfterMs(res, rlRetries - 1));
+      res = null;
+      continue;
+    }
+    break;
   }
   if (!res) {
     throw new VideoSummaryError('FETCH_FAILED', `语音识别请求失败(${host}): ${netErr}——检查 ASR 端点地址与代理连通性`);

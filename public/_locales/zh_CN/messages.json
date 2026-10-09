@@ -98,5 +98,17 @@
   "labelAsrEndpoint": { "message": "ASR Endpoint" },
   "labelAsrApiKey": { "message": "ASR API Key" },
   "labelAsrModel": { "message": "ASR 模型" },
-  "hintAsr": { "message": "国内推荐 SiliconFlow（siliconflow.cn 注册送额度，中文识别强，直连无需代理）；Groq 封锁大陆 IP 需全程代理。仅无字幕时消耗额度" }
+  "hintAsr": { "message": "国内推荐 SiliconFlow（siliconflow.cn 注册送额度，中文识别强，直连无需代理）；Groq 封锁大陆 IP 需全程代理。仅无字幕时消耗额度" },
+  "optDiag": { "message": "诊断" },
+  "diagEmpty": { "message": "暂无诊断数据——各操作路径的成败计数会记录在这里" },
+  "diagRecent": { "message": "最近失败" },
+  "diagOk": { "message": "成功" },
+  "diagFail": { "message": "失败" },
+  "diagOpSum": { "message": "总结" },
+  "diagOpTr": { "message": "字幕" },
+  "diagOpAsk": { "message": "问答" },
+  "diagOpMm": { "message": "导图" },
+  "diagOpShare": { "message": "分享" },
+  "btnDiagClear": { "message": "清除诊断" },
+  "diagCleared": { "message": "诊断已清除" }
 }

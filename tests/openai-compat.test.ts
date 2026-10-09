@@ -108,6 +108,24 @@ describe('OpenAICompatProvider', () => {
     expect(await p.stream!({ system: '', user: '' }, () => {})).toBe('ab');
   });
 
+  it('429 → 按 Retry-After 退避重试后成功（complete/stream 共用 post）', async () => {
+    const r429 = new Response('rl', { status: 429, headers: { 'retry-after': '0' } });
+    const fetcher = vi.fn()
+      .mockResolvedValueOnce(r429)
+      .mockResolvedValueOnce(new Response(
+        JSON.stringify({ choices: [{ message: { content: 'S' } }] }), { status: 200 }));
+    const p = new OpenAICompatProvider(cfg, fetcher as any);
+    expect(await p.complete({ system: '', user: '' })).toBe('S');
+    expect(fetcher).toHaveBeenCalledTimes(2);
+  });
+
+  it('429 两轮退避后仍限流 → LLM_FAILED', async () => {
+    const fetcher = vi.fn(async () => new Response('rl', { status: 429, headers: { 'retry-after': '0' } }));
+    await expect(new OpenAICompatProvider(cfg, fetcher as any).complete({ system: '', user: '' }))
+      .rejects.toMatchObject({ code: 'LLM_FAILED' });
+    expect(fetcher).toHaveBeenCalledTimes(3); // 初次 + 2 轮退避
+  });
+
   it('stream: 非 2xx → LLM_FAILED', async () => {
     const fetcher = vi.fn(async () => new Response('bad', { status: 500 }));
     await expect(new OpenAICompatProvider(cfg, fetcher as any).stream!({ system: '', user: '' }, () => {}))
