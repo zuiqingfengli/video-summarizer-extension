@@ -54,7 +54,7 @@ describe('summarizeTranscript', () => {
 
   it('map-reduce notes 并发执行（限流 3）', async () => {
     const tr = t(50);
-    const chunks = chunkSegments(tr.segments, 500);
+    const _chunks = chunkSegments(tr.segments, 500);
     let inFlight = 0, maxInFlight = 0;
     const p: LLMProvider = {
       id: 'fake', isAvailable: async () => true,
@@ -216,6 +216,43 @@ describe('进度 / 自定义提示词 / 流式', () => {
     const p = provider(() => { throw new Error('socket hangup'); });
     await expect(summarizeTranscript(p, t(5), 'zh', { singleCallMax: 100_000, chunkMax: 500 }))
       .rejects.toThrow('socket hangup');
+  });
+
+  // 旧版 isContextOverflow 用裸词根 tokens?——"invalid token"/"token expired"
+  // 这类鉴权错会被误判为溢出：长字幕走分段路径后 N 个 notes 请求各自再烧
+  // 一次付费调用（allSettled 吞成原文降级），最后 reduce 才又撞上同一个错。
+  // 断言 complete 只调 1 次 = 没有白烧分块请求
+  it.each([
+    'LLM 请求失败 401: invalid token',
+    'LLM 请求失败 401: token expired',
+    'LLM 请求失败 402: Insufficient Balance',
+    'LLM 请求失败 403: permission denied',
+    'LLM 请求失败 429: Rate limit reached for tokens per minute',
+    'Incorrect API key provided',
+  ])('鉴权/配额/限流错误不触发分段降级：%s', async (msg) => {
+    const p = provider(() => { throw new Error(msg); });
+    await expect(summarizeTranscript(p, t(50), 'zh', { singleCallMax: 100_000, chunkMax: 500 }))
+      .rejects.toThrow(msg);
+    expect(p.complete).toHaveBeenCalledTimes(1);
+  });
+
+  // 真·上下文溢出的各家文案变体，仍要命中分段降级路径
+  const overflowOnFinal = (msg: string) => provider(u => {
+    if (u.includes('完整字幕')) throw new Error(msg);
+    const m = u.match(/第 (\d+)\/\d+ 段字幕/);
+    return m ? `NOTE(${m[1]})` : okJson;
+  });
+
+  it.each([
+    'LLM 请求失败 400: This model\'s maximum context length is 65536 tokens. However, your request has 90000 tokens',
+    'LLM 请求失败 400: context_length_exceeded: the token count exceeds the model\'s context length',
+    'LLM 请求失败 400: prompt is too long',
+    'LLM 请求失败 413: request entity too large',
+  ])('上下文溢出各文案仍触发降级：%s', async (msg) => {
+    const p = overflowOnFinal(msg);
+    const s = await summarizeTranscript(p, t(50), 'zh', { singleCallMax: 100_000, chunkMax: 500 });
+    expect(s.tldr).toBe('T');
+    expect(p.complete).toHaveBeenCalledTimes(15); // 1 次全量溢出 + 13 notes + 1 reduce（reduce 不含"完整字幕"）
   });
 
   it('map-reduce 单块 notes 失败 → 降级原文进 reduce 不整盘崩', async () => {

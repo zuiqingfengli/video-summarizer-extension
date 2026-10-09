@@ -46,6 +46,18 @@ describe('listHistory', () => {
     expect(list[0].provider).toBe('byok');
   });
 
+  it('lang 段带 ~salt 的键：盐被剥掉不误判为语言，条目正常入档', async () => {
+    const s = await seed({
+      'sum:youtube:v1:byok:gpt-4o:zh~en-p1a2b3c4': { _title: '带盐', _cachedAt: NOW },
+      'mm:youtube:v1:byok:gpt-4o:zh~en': { _title: '导图带盐', _cachedAt: NOW },
+    });
+    const list = await listHistory(s as any);
+    expect(list).toHaveLength(2);
+    expect(list[0].lang).toBe('zh');
+    expect(list[0].model).toBe('gpt-4o');
+    expect(list[0].key).toContain('~'); // key 原样保留——删除/读取仍按完整键
+  });
+
   it('旧版无元数据条目：title 退回 vid，url 为空', async () => {
     const s = await seed({
       'sum:youtube:v1:byok:m:zh': { tldr: 'x', _cachedAt: NOW },

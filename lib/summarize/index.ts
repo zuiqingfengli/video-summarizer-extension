@@ -74,10 +74,20 @@ export async function summarizeTranscript(
   return final(buildReducePrompt(notes.join('\n\n'), lang, opts.customPrompt), t.segments);
 }
 
-// BYOK 网关/小上下文模型对超长输入报 context/maximum/token 类错误——
-// 命中即走分段降级（网络类错误不含这些词，不误判）
-const isContextOverflow = (e: any) =>
-  /context|maximum|tokens?|too (long|large|many|big)/i.test(String(e?.message ?? ''));
+// 上下文溢出判定，两道闸门：
+// 1) 先排除鉴权/配额/限流类——它们的消息同样带 token/maximum 字样
+//    （"invalid token"、"token expired"、"429"），旧版裸词根 tokens? 会把 401
+//    误判成溢出：长字幕下分块路径让 N 个 notes 请求各自再 401 一次，
+//    白烧一串付费调用后拿到的还是同一个鉴权错
+// 2) 再要求出现上下文语义短语（context length/window、maximum tokens、
+//    too long/large 等），单词根不算数
+const NOT_OVERFLOW = /invalid.{0,20}token|token.{0,20}(invalid|expired|revoked)|unauthorized|unauthenticated|authentication|api.?key|quota|insufficient|balance|billing|payment|forbidden|permission|rate.?limit|too many requests|resource.?exhausted|40[1239]\b|429\b|令牌|密钥|欠费|余额|配额|鉴权|未授权/i;
+const OVERFLOW = /context.{0,40}(length|window|limit|overflow|exceed)|context_length_exceeded|maximum.{0,40}tokens?|tokens?.{0,15}(limit|exceed|too many)|too (many tokens|long|large|big)|exceed.{0,30}(tokens?|context|length|limit)|prompt.{0,20}too (long|large|big)|reduce.{0,20}(the )?length|request.{0,20}too large|entity.{0,10}too large|413\b|内容.{0,6}过长|超出.{0,10}(上下文|长度|最大)|请求.{0,6}过[长大]/i;
+
+const isContextOverflow = (e: any): boolean => {
+  const msg = String(e?.message ?? '');
+  return !NOT_OVERFLOW.test(msg) && OVERFLOW.test(msg);
+};
 
 // 合法但语义为空的 JSON（'{}' 等，内容过滤/模型跑偏 schema 的常见失败模式）
 // 不算解析成功，走 repair→degrade 路径，避免把空结果当真结果缓存

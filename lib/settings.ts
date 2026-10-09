@@ -22,7 +22,7 @@ export async function getSettings(storage: KVStore = browser.storage.local): Pro
   const saved = raw?.[KEY];
   return { ...DEFAULT_SETTINGS, ...(typeof saved === 'object' && saved !== null ? saved : {}) };
 }
-export async function saveSettings(s: Settings, storage: KVStore = browser.storage.local) {
+export async function saveSettings(s: Partial<Settings>, storage: KVStore = browser.storage.local) {
   // 字段白名单归一化：SAVE_SETTINGS 消息可被任意扩展上下文伪造，不能信任 options 页的校验
   const clean: Settings = {
     providerMode: s?.providerMode === 'byok' || s?.providerMode === 'nano' ? s.providerMode : 'auto',

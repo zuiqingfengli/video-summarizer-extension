@@ -34,7 +34,8 @@ function parseKey(key: string): Omit<HistoryEntry, 'title' | 'url' | 'cachedAt'>
     source: parts[1],
     vid: parts[2],
     provider: parts[3],
-    lang: parts[parts.length - 1],
+    // lang 段尾部可带 '~salt'（选轨/自定义 prompt 的身份盐）——盐不是语言，剥掉再入档
+    lang: parts[parts.length - 1].split('~')[0],
     model: parts.slice(4, -1).join(':'),
   };
 }

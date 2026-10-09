@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
-import { handleSummarize, defaultFetchTranscript, handleAsk, handleGetTranscript, handleGetQaHistory } from '../lib/summarize-service';
+import { handleSummarize, defaultFetchTranscript, handleAsk, handleGetTranscript, handleGetQaHistory, handleExport } from '../lib/summarize-service';
 import { putTranscript, transcriptKey, _clearTranscriptStore } from '../lib/transcript-store';
 import { fakeStorage } from './fakes';
 import type { LLMProvider, TranscriptResult } from '../lib/types';
@@ -132,6 +132,51 @@ describe('handleSummarize', () => {
     const all = await storage.get(null);
     expect(Object.keys(all).some(k => k.includes('BV1-c42'))).toBe(true);
   });
+  it('customPrompt 并入缓存键——改 prompt 不再命中旧要求的总结', async () => {
+    const storage = fakeStorage();
+    const mkSettings = (customPrompt: string) => async () => ({
+      providerMode: 'auto' as const, endpoint: '', apiKey: '', model: '',
+      summaryLanguage: 'zh' as const, panelDefaultOpen: false, customPrompt,
+    });
+    const d = deps({ storage, getSettings: mkSettings('简短一点') });
+    await handleSummarize({ source: 'youtube', videoId: 'v1' }, d);
+    d.getSettings = mkSettings('详细一点'); // 改了自定义要求 → 不同键，重新生成
+    await handleSummarize({ source: 'youtube', videoId: 'v1' }, d);
+    expect(d.fetchTranscript).toHaveBeenCalledTimes(2);
+    // 回到原 prompt → 各自命中自己的缓存条目
+    d.getSettings = mkSettings('简短一点');
+    const r = await handleSummarize({ source: 'youtube', videoId: 'v1' }, d);
+    expect(r).toMatchObject({ ok: true, fromCache: true });
+    expect(d.fetchTranscript).toHaveBeenCalledTimes(2);
+    // 纯空白 prompt 规范化后等价于未设置（trim 为空 → 无盐）——写到无盐键，首次仍 miss
+    d.getSettings = mkSettings('  ');
+    await handleSummarize({ source: 'youtube', videoId: 'v1' }, d);
+    expect(d.fetchTranscript).toHaveBeenCalledTimes(3);
+  });
+
+  it('pickedTrack 并入缓存键——手动切轨不命中另一轨的总结', async () => {
+    const storage = fakeStorage();
+    const d = deps({ storage });
+    const zh = { baseUrl: 'u1', languageCode: 'zh' };
+    const en = { baseUrl: 'u2', languageCode: 'en' };
+    await handleSummarize({ source: 'youtube', videoId: 'v1', pickedTrack: zh }, d);
+    await handleSummarize({ source: 'youtube', videoId: 'v1', pickedTrack: en }, d);
+    expect(d.fetchTranscript).toHaveBeenCalledTimes(2);
+    const r = await handleSummarize({ source: 'youtube', videoId: 'v1', pickedTrack: zh }, d);
+    expect(r).toMatchObject({ ok: true, fromCache: true });
+    expect(d.fetchTranscript).toHaveBeenCalledTimes(2);
+    const keys = Object.keys(await storage.get(null)).filter(k => k.startsWith('sum:'));
+    expect(keys.some(k => k.includes('~tzh') || k.includes('~zh'))).toBe(true);
+    expect(keys.some(k => k.includes('en'))).toBe(true);
+  });
+
+  it('同语言 asr 轨与上传轨也分键（kind=asr 参与轨身份）', async () => {
+    const d = deps();
+    await handleSummarize({ source: 'youtube', videoId: 'v1', pickedTrack: { baseUrl: 'u1', languageCode: 'en' } }, d);
+    await handleSummarize({ source: 'youtube', videoId: 'v1', pickedTrack: { baseUrl: 'u2', languageCode: 'en', kind: 'asr' } }, d);
+    expect(d.fetchTranscript).toHaveBeenCalledTimes(2);
+  });
+
   it('provider 实际兜底为 nano → 写 nano 键而非 hint 的 byok 键（可自愈）', async () => {
     const storage = fakeStorage();
     const nanoProvider: LLMProvider = {
@@ -250,6 +295,16 @@ describe('handleGetTranscript（字幕 tab）', () => {
     await handleGetTranscript({ source: 'bilibili', videoId: 'BV1', cid: 100, p: 1 }, d);
     await handleGetTranscript({ source: 'bilibili', videoId: 'BV1', cid: 200, p: 2 }, d);
     expect(d.fetchTranscript).toHaveBeenCalledTimes(2);
+  });
+
+  it('选轨隔离：不同 pickedTrack 各自回源，同轨命中 store', async () => {
+    const d = deps();
+    const zh = { baseUrl: 'u1', languageCode: 'zh' };
+    await handleGetTranscript({ source: 'youtube', videoId: 'v1', pickedTrack: zh }, d);
+    await handleGetTranscript({ source: 'youtube', videoId: 'v1', pickedTrack: { baseUrl: 'u2', languageCode: 'en' } }, d);
+    expect(d.fetchTranscript).toHaveBeenCalledTimes(2);
+    await handleGetTranscript({ source: 'youtube', videoId: 'v1', pickedTrack: zh }, d);
+    expect(d.fetchTranscript).toHaveBeenCalledTimes(2); // 同轨命中转写 store
   });
 
   it('回源失败 → ok:false 错误码映射', async () => {
@@ -392,6 +447,39 @@ describe('进度 / 流式 / 自定义提示词接线', () => {
     await handleSummarize({ source: 'youtube', videoId: 'v1' }, d);
     const sys = (capProvider.complete as any).mock.calls[0][0].system as string;
     expect(sys).toContain('输出更精简');
+  });
+});
+
+describe('handleExport（md 导出按历史索引反查）', () => {
+  const mkSettings = (customPrompt: string) => async () => ({
+    providerMode: 'auto' as const, endpoint: '', apiKey: '', model: '',
+    summaryLanguage: 'zh' as const, panelDefaultOpen: false, customPrompt,
+  });
+
+  it('settings 变更（prompt 改了）后仍能导出已生成的总结——idx:history 反查最近一条', async () => {
+    const storage = fakeStorage();
+    const d = deps({ storage, getSettings: mkSettings('') });
+    await handleSummarize({ source: 'youtube', videoId: 'v1' }, d);
+    // 改了 prompt → 按当前设置推导的键已不同；旧实现导出会 miss，索引反查仍能找到
+    d.getSettings = mkSettings('新 prompt');
+    const r = await handleExport({ source: 'youtube', videoId: 'v1', kind: 'md' }, d);
+    expect(r).toMatchObject({ ok: true });
+    if (r.ok) expect(r.content).toContain('T');
+  });
+
+  it('切轨后导出走索引：找到的是该视频已生成的总结，不因键形不同而 miss', async () => {
+    const storage = fakeStorage();
+    const d = deps({ storage, getSettings: mkSettings('') });
+    await handleSummarize({ source: 'youtube', videoId: 'v1' }, d); // 无盐总结
+    const r = await handleExport({ source: 'youtube', videoId: 'v1', kind: 'md',
+      pickedTrack: { baseUrl: 'u', languageCode: 'en' } }, d);
+    expect(r).toMatchObject({ ok: true });
+  });
+
+  it('没有生成过总结 → 导出提示先生成', async () => {
+    const d = deps();
+    const r = await handleExport({ source: 'youtube', videoId: 'v1', kind: 'md' }, d);
+    expect(r).toMatchObject({ ok: false, code: 'FETCH_FAILED' });
   });
 });
 

@@ -1,9 +1,14 @@
 import { browser } from 'wxt/browser';
 import type { KVStore, Summary } from './types';
 
-// prefix 区分数据类型：sum=总结、mm=思维导图——同视频同 provider 下导图不串总结缓存
-export function cacheKey(p: { source: string; videoId: string; provider: string; model: string; lang: string }, prefix = 'sum') {
-  return `${prefix}:${p.source}:${p.videoId}:${p.provider}:${p.model}:${p.lang}`;
+// prefix 区分数据类型：sum=总结、mm=思维导图——同视频同 provider 下导图不串总结缓存。
+// salt 附在 lang 段尾部以 '~' 分隔（取值只允许 \w-，不进新 ':' 段——
+// history.parseKey 按首尾锚定 model 中间段，新增尾段会把盐误判成 lang）
+export function cacheKey(
+  p: { source: string; videoId: string; provider: string; model: string; lang: string; salt?: string },
+  prefix = 'sum',
+) {
+  return `${prefix}:${p.source}:${p.videoId}:${p.provider}:${p.model}:${p.lang}${p.salt ? `~${p.salt}` : ''}`;
 }
 // 缓存治理：TTL 防止永久命中陈旧数据；MAX_ENTRIES 防写爆 storage.local 配额
 // （MV3 默认 10MB，超量按 _cachedAt 淘汰最旧条目）

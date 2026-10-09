@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import {
   transcriptKey, videoStoreId, putTranscript, putTranscriptFor, getTranscript,
-  loadTranscript, _clearTranscriptStore,
+  loadTranscript, trackMark, _clearTranscriptStore,
 } from '../lib/transcript-store';
 import type { KVStore, TranscriptResult } from '../lib/types';
 
@@ -35,6 +35,22 @@ describe('transcriptKey / videoStoreId', () => {
     expect(transcriptKey('youtube', 'v1', 100, 2)).toBe('youtube:v1');
     expect(videoStoreId('bilibili', 'BV1', 200)).toBe('BV1-c200');
     expect(videoStoreId('bilibili', 'BV1', 200, 5)).toBe('BV1-c200');
+  });
+
+  it('显式选轨并入键身份——同视频不同轨不互串', () => {
+    expect(transcriptKey('youtube', 'v1', undefined, undefined, 'zh')).toBe('youtube:v1-tzh');
+    expect(transcriptKey('youtube', 'v1', undefined, undefined, 'en-asr')).toBe('youtube:v1-ten-asr');
+    // 自动选轨（无标记）键形与旧版一致
+    expect(transcriptKey('youtube', 'v1')).toBe('youtube:v1');
+    expect(transcriptKey('bilibili', 'BV1', 100, 1, 'zh')).toBe('bilibili:BV1-c100-tzh');
+  });
+});
+
+describe('trackMark', () => {
+  it('无选轨 → 空标记；asr 轨与同语言上传轨区分', () => {
+    expect(trackMark(undefined)).toBe('');
+    expect(trackMark({ baseUrl: 'u', languageCode: 'en' })).toBe('en');
+    expect(trackMark({ baseUrl: 'u', languageCode: 'en', kind: 'asr' })).toBe('en-asr');
   });
 });
 
@@ -113,6 +129,15 @@ describe('持久层（storage.local 写穿）', () => {
       expect(storage.data['tr:bilibili:BV1-c555']).toBeTruthy();
       expect(storage.data['tr:bilibili:BV1-c999']).toBeTruthy();
     });
+  });
+
+  it('putTranscriptFor：pickedTrack 写入轨隔离键', async () => {
+    const storage = fakeStorage();
+    putTranscriptFor('youtube',
+      { videoId: 'v1', pickedTrack: { baseUrl: 'u', languageCode: 'zh' } }, tr('v1'), storage);
+    expect(getTranscript('youtube:v1-tzh')?.videoId).toBe('v1');
+    expect(getTranscript('youtube:v1')).toBeUndefined(); // 不污染默认轨键
+    await vi.waitFor(() => expect(storage.data['tr:youtube:v1-tzh']).toBeTruthy());
   });
 
   it('溯源校验：持久层条目 videoId 与请求不符 → 拒收并清脏', async () => {

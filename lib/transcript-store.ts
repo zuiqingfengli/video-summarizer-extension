@@ -1,4 +1,4 @@
-import type { KVStore, TranscriptResult } from './types';
+import type { CaptionTrack, KVStore, TranscriptResult } from './types';
 
 // transcript 双级缓存：SW 内存 Map（热路径同步命中）+ storage.local 持久层。
 // 云端 ASR 转写一条长视频要跑几分钟且消耗额度——SW 被杀后内存 Map 丢失，若
@@ -16,8 +16,15 @@ export function videoStoreId(source: string, videoId: string, cid?: number, p?: 
   return cid ? `${videoId}-c${cid}` : `${videoId}-p${p ?? 1}`;
 }
 
-export function transcriptKey(source: string, videoId: string, cid?: number, p?: number): string {
-  return `${source}:${videoStoreId(source, videoId, cid, p)}`;
+// 显式选轨并入转写身份：同视频不同字幕轨是不同语料，不区分则切轨后
+// store 命中旧轨字幕（字幕 tab/问答静默拿到另一轨内容）。
+// 自动选轨（undefined）不缀轨标记——与存量键形保持一致
+export function trackMark(t?: CaptionTrack): string {
+  return t?.languageCode ? `${t.languageCode}${t.kind === 'asr' ? '-asr' : ''}` : '';
+}
+
+export function transcriptKey(source: string, videoId: string, cid?: number, p?: number, track?: string): string {
+  return `${source}:${videoStoreId(source, videoId, cid, p)}${track ? `-t${track}` : ''}`;
 }
 
 export function putTranscript(k: string, t: TranscriptResult, storage?: KVStore): void {
@@ -34,13 +41,14 @@ export function putTranscript(k: string, t: TranscriptResult, storage?: KVStore)
 // 请求携带的 cid——QA 历史键同样锚定 resolvedCid，这里一致才不会把内容写到
 // 不属于它的键下。请求 cid 与 resolvedCid 分歧时双写，两条键都查得到。
 export function putTranscriptFor(
-  source: string, ref: { videoId: string; cid?: number; p?: number },
+  source: string, ref: { videoId: string; cid?: number; p?: number; pickedTrack?: CaptionTrack },
   t: TranscriptResult, storage?: KVStore,
 ): void {
   const resolved = source === 'bilibili' ? (t.resolvedCid ?? ref.cid) : ref.cid;
-  const main = transcriptKey(source, ref.videoId, resolved, ref.p);
+  const tm = trackMark(ref.pickedTrack);
+  const main = transcriptKey(source, ref.videoId, resolved, ref.p, tm);
   putTranscript(main, t, storage);
-  const alt = transcriptKey(source, ref.videoId, ref.cid, ref.p);
+  const alt = transcriptKey(source, ref.videoId, ref.cid, ref.p, tm);
   if (alt !== main) putTranscript(alt, t, storage);
 }
 

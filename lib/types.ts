@@ -1,9 +1,13 @@
 export interface TranscriptSegment { start: number; duration: number; text: string }
 export type VideoSource = 'youtube' | 'bilibili';
+// YouTube 字幕轨描述：跨 content→SW 消息边界的契约，定义在此避免 extractors↔types 循环依赖
+export interface CaptionTrack { baseUrl: string; languageCode: string; kind?: string; name?: string }
 export interface VideoRef {
   source: VideoSource; videoId: string; cid?: number; p?: number; title?: string;
   // document.title 原文——B站多 P 视频校验分 P 归属用（title 可能是整稿标题而非分P名）
   pageTitle?: string;
+  // 面板用户显式选择的字幕轨——同视频不同轨是不同语料，需并入缓存/转写身份
+  pickedTrack?: CaptionTrack;
   // YouTube：字幕在页面上下文内抓取后随请求上行（timedtext 在 SW 无会话会被放空 body）
   segments?: TranscriptSegment[]; trackKind?: 'uploaded' | 'auto'; language?: string;
   capFetchError?: string; // 页面内 timedtext 抓取失败的诊断信息（状态码/响应片段）

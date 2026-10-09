@@ -14,6 +14,13 @@ describe('cache', () => {
     const b = cacheKey({ source: 'youtube', videoId: 'x', provider: 'byok', model: 'm2', lang: 'zh' });
     expect(a).not.toBe(b);
   });
+  it('salt 附在 lang 段尾部以 ~ 分隔（不引入新冒号段——history 解析按首尾锚定）', () => {
+    expect(cacheKey({ source: 'youtube', videoId: 'x', provider: 'byok', model: 'm', lang: 'zh', salt: 'en-p1a2b3c4' }))
+      .toBe('sum:youtube:x:byok:m:zh~en-p1a2b3c4');
+    // 无 salt 键形与旧版完全一致——存量缓存不受影响
+    expect(cacheKey({ source: 'youtube', videoId: 'x', provider: 'byok', model: 'm', lang: 'zh' }))
+      .toBe('sum:youtube:x:byok:m:zh');
+  });
   it('round-trips summary', async () => {
     const st = fakeStorage() as any;
     await setCached('k1', sum, st);
@@ -49,7 +56,7 @@ describe('cache', () => {
 
   it('evicts oldest when over MAX_ENTRIES, keeps settings keys', async () => {
     const st = fakeStorage() as any;
-    st._data['settings'] = { providerMode: 'byok' }; // 非缓存键不可动
+    st._data.settings = { providerMode: 'byok' }; // 非缓存键不可动
     for (let i = 0; i < 205; i++) {
       st._data[`sum:v${i}`] = { ...sum, _cachedAt: Date.now() - 205 + i }; // v0 最旧，均未过期
     }
@@ -61,7 +68,7 @@ describe('cache', () => {
     expect(st._data['sum:v5']).toBeUndefined();
     expect(st._data['sum:v6']).toBeTruthy();
     expect(st._data['sum:new']).toBeTruthy();
-    expect(st._data['settings']).toEqual({ providerMode: 'byok' });
+    expect(st._data.settings).toEqual({ providerMode: 'byok' });
   });
 
   it('evict 节流：短时间内连续写入只扫描一次全表', async () => {
