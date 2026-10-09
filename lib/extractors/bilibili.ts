@@ -1,4 +1,4 @@
-import { TranscriptResult, TranscriptSegment, VideoSummaryError } from '../types';
+import { type TranscriptResult, type TranscriptSegment, VideoSummaryError } from '../types';
 import { fetchWbiConclusion, fetchWbiPlayerData } from './bilibili-wbi';
 
 export function extractBvid(url: string): string | null {
@@ -35,7 +35,7 @@ const normTitle = (s?: string) =>
 // B站风控（-352）。缓存 promise 本体使并发调用共享同一次请求；
 // WeakMap<fetcher> 隔离与 mixinKeyCache 同模式——测试 fake fetcher 互不污染。
 const VIEW_TTL_MS = 5 * 60_000;
-const viewCache = new WeakMap<Function, Map<string, { at: number; data: Promise<any> }>>();
+const viewCache = new WeakMap<typeof fetch, Map<string, { at: number; data: Promise<any> }>>();
 
 function fetchViewData(bvid: string, fetcher: typeof fetch): Promise<any> {
   let m = viewCache.get(fetcher);

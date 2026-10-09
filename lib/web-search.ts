@@ -70,8 +70,9 @@ export function parseDdgHtml(html: string): SearchHit[] {
   const hits: SearchHit[] = [];
   const seen = new Set<string>();
   const re = /<a\b[^>]*>([\s\S]*?)<\/a>/g;
-  let m: RegExpExecArray | null;
-  while ((m = re.exec(html))) {
+  for (;;) {
+    const m = re.exec(html);
+    if (!m) break;
     if (!/class\s*=\s*['"][^'"]*result-link/.test(m[0])) continue;
     const href = /href\s*=\s*['"]([^'"]+)['"]/.exec(m[0])?.[1] ?? '';
     const url = decodeDdgUrl(href);

@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import { fetchYoutubeCaptions, type YoutubeCascadeDeps } from '../lib/youtube-cascade';
 
-const seg = (text = 'x') => ({ start: 0, duration: 1, text });
+const _seg = (text = 'x') => ({ start: 0, duration: 1, text });
 const json3Body = JSON.stringify({ events: [{ tStartMs: 0, dDurationMs: 1000, segs: [{ utf8: 'hello' }] }] });
 const srv3Body = '<?xml version="1.0"?><timedtext><body><text start="0.5" dur="1">hi</text></body></timedtext>';
 const KEY = 'AIzaFakeKey';
@@ -54,7 +54,7 @@ function deps(over: Partial<YoutubeCascadeDeps> = {}): YoutubeCascadeDeps {
 
 describe('fetchYoutubeCaptions cascade', () => {
   it('① timedtext 直抓成功即止', async () => {
-    const f = vi.fn(async (u: any) => res(true, json3Body));
+    const f = vi.fn(async (_u: any) => res(true, json3Body));
     const r = await fetchYoutubeCaptions('V', pr(), 'en', deps({ fetch: f as any }));
     expect(r.segments).toHaveLength(1);
     expect(f).toHaveBeenCalledTimes(1);
@@ -63,7 +63,7 @@ describe('fetchYoutubeCaptions cascade', () => {
   });
 
   it('tt 空 body → ② get_transcript 成功', async () => {
-    const f = vi.fn(async (u: any, o: any) =>
+    const f = vi.fn(async (u: any, _o: any) =>
       String(u).includes('timedtext') ? res(true, '') : res(true, gtResp));
     const r = await fetchYoutubeCaptions('V', prWithGt(), 'en', deps({ fetch: f as any }));
     expect(r.segments[0]?.text).toBe('gtline');
@@ -115,7 +115,7 @@ describe('fetchYoutubeCaptions cascade', () => {
   it('④ 前三路全死 → ANDROID 客户端轮换成功', async () => {
     const droidPr = { captions: { playerCaptionsTracklistRenderer: { captionTracks: [{
       baseUrl: 'https://t/droid', languageCode: 'en', kind: 'asr' }] } } };
-    const f = vi.fn(async (u: any, o: any) => {
+    const f = vi.fn(async (u: any, _o: any) => {
       const us = String(u);
       if (us.includes('timedtext')) return res(true, '');
       if (us.includes('/player?')) return res(true, droidPr);

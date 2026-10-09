@@ -2,9 +2,11 @@ import { defineContentScript } from 'wxt/sandbox';
 import { browser } from 'wxt/browser';
 import { probePage } from '../lib/page-probe';
 import { extractBvid } from '../lib/extractors/bilibili';
-import { extractJsonObject, getCaptionTracks } from '../lib/extractors/youtube';
+import { extractJsonObject, getCaptionTracks, type CaptionTrack } from '../lib/extractors/youtube';
+import type { VideoRef } from '../lib/types';
 import { fetchYoutubeCaptions } from '../lib/youtube-cascade';
 import { SummaryPanel } from '../lib/panel/panel';
+import { MT, type TabMessage } from '../lib/messages';
 
 declare const __BUILD_TS__: string;
 
@@ -30,7 +32,7 @@ export default defineContentScript({
     // 字幕轨语言偏好与总结语言一致；读设置失败静默退化为默认轨
     const summaryLang = async (): Promise<string | undefined> => {
       try {
-        const res = await browser.runtime.sendMessage({ type: 'GET_SETTINGS' }) as { settings?: { summaryLanguage?: string } } | undefined;
+        const res = await browser.runtime.sendMessage({ type: MT.GET_SETTINGS }) as { settings?: { summaryLanguage?: string } } | undefined;
         return res?.settings?.summaryLanguage;
       } catch { return undefined; }
     };
@@ -45,7 +47,7 @@ export default defineContentScript({
     };
 
     // payload 在 summarize 时惰性收集：SPA 切换视频后 tracks/cid 取当前页最新值
-    const getPayload = async (pickedTrack?: import('../lib/extractors/youtube').CaptionTrack) => {
+    const getPayload = async (pickedTrack?: CaptionTrack): Promise<(VideoRef & { tracks?: CaptionTrack[] }) | null> => {
       if (isYoutube) {
         const videoId = new URLSearchParams(location.search).get('v') ?? '';
         let pr = await probePage<any>(
@@ -162,13 +164,14 @@ export default defineContentScript({
     // FETCH_AUDIO：ASR 音频下载走页面上下文——Referer 就是本视频页 URL，
     // 与 B站播放器请求完全一致（SW 直连 bilivideo 会被防盗链 403）。
     // Range 分片回传：消息体有尺寸上限，8MB/片拼装
-    browser.runtime.onMessage.addListener((msg: any, _sender, sendResponse) => {
-      if (msg?.type === 'TOGGLE_PANEL') panel?.toggle();
-      else if (msg?.type === 'PROGRESS') panel?.onProgress(msg);
-      else if (msg?.type === 'FETCH_AUDIO') {
+    browser.runtime.onMessage.addListener((msg: unknown, _sender, sendResponse) => {
+      const m = msg as TabMessage | undefined;
+      if (m?.type === MT.TOGGLE_PANEL) panel?.toggle();
+      else if (m?.type === MT.PROGRESS) panel?.onProgress(m);
+      else if (m?.type === MT.FETCH_AUDIO) {
         (async () => {
           try {
-            const { url, start, end } = msg;
+            const { url, start, end } = m;
             const res = await fetch(String(url), {
               headers: { Range: `bytes=${Number(start) || 0}-${Number(end) || 0}` },
             });
@@ -186,10 +189,10 @@ export default defineContentScript({
             // Content-Range: bytes a-b/total → 解析总长。206 但缺 Content-Range
             // 属畸形响应——total 回 0，让 SW 视为未知长度继续分片到文件尾，
             // 否则会把多片文件当单片截断（音频静默缩水）
-            const m = /\/(\d+)\s*$/.exec(res.headers.get('Content-Range') ?? '');
+            const range = /\/(\d+)\s*$/.exec(res.headers.get('Content-Range') ?? '');
             sendResponse({
               ok: true, b64: dataUrl.split(',')[1] ?? '',
-              total: m ? Number(m[1]) : 0,
+              total: range ? Number(range[1]) : 0,
               ranged: res.status === 206,
             });
           } catch (e: any) {

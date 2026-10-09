@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { it, expect } from 'vitest';
 import { buildProbeSource } from '../lib/page-probe';
 
 it('probe source posts back evaluated expr', () => {

@@ -1,6 +1,8 @@
-import { TranscriptResult, TranscriptSegment, VideoSummaryError } from '../types';
+import { type TranscriptResult, type TranscriptSegment, VideoSummaryError } from '../types';
+import type { CaptionTrack } from '../types';
 
-export interface CaptionTrack { baseUrl: string; languageCode: string; kind?: string; name?: string }
+// CaptionTrack 已上提至 types.ts（跨上下文契约）；此处 re-export 保持既有 import 路径不变
+export type { CaptionTrack };
 
 export function parseJson3(j: any): TranscriptSegment[] {
   const out: TranscriptSegment[] = [];
@@ -41,7 +43,9 @@ export function parseTimedXml(xml: string): TranscriptSegment[] {
 export function extractJsonObject(text: string, marker: string): any | null {
   let idx = -1;
   // marker 可能在页面中出现多次（先引用后赋值），首个命中解析失败时继续找下一个
-  while ((idx = text.indexOf(marker, idx + 1)) !== -1) {
+  for (;;) {
+    idx = text.indexOf(marker, idx + 1);
+    if (idx === -1) return null;
     const start = text.indexOf('{', idx + marker.length);
     if (start === -1) return null; // 其后无任何 '{'，更晚的出现也不会有
     let depth = 0, inStr = false, esc = false;
@@ -60,7 +64,6 @@ export function extractJsonObject(text: string, marker: string): any | null {
       }
     }
   }
-  return null;
 }
 
 export function getCaptionTracks(playerResponse: any): CaptionTrack[] {
@@ -89,7 +92,7 @@ export function json3Url(baseUrl: string): string {
     return u.toString();
   } catch {
     // 非法 URL 保底：手工去 fmt 再追加
-    const clean = baseUrl.replace(/([?&])fmt=[^&]*&?/g, (m, p1) => (p1 === '?' ? '?' : ''));
+    const clean = baseUrl.replace(/([?&])fmt=[^&]*&?/g, (_m, p1) => (p1 === '?' ? '?' : ''));
     return `${clean}${clean.includes('?') ? '&' : '?'}fmt=json3`;
   }
 }

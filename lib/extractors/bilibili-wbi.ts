@@ -94,7 +94,7 @@ function wbiKeyFromUrl(url: unknown): string {
 
 // mixin key 按 fetcher 缓存：生产环境始终是全局 fetch → 只查一次 nav；
 // 测试里每个 fake fetcher 是独立键 → 天然隔离。仅缓存成功结果，失败下次重试。
-const mixinKeyCache = new WeakMap<Function, string>();
+const mixinKeyCache = new WeakMap<typeof fetch, string>();
 
 export async function getWbiMixinKey(fetcher: typeof fetch = fetch): Promise<string | null> {
   const cached = mixinKeyCache.get(fetcher);

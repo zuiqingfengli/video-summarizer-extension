@@ -107,6 +107,16 @@ describe('exportFilename', () => {
     expect(exportFilename('ab/c?d e', 'md')).toBe('ab_c_d_e.md');
     expect(exportFilename('BV1-c100', 'srt')).toBe('BV1-c100.srt');
   });
+  it('prefixes a sanitized title; unicode titles survive', () => {
+    expect(exportFilename('v1', 'md', 'My Video!')).toBe('My_Video-v1.md');
+    expect(exportFilename('BV1', 'srt', '测试 视频')).toBe('测试_视频-BV1.srt');
+    expect(exportFilename('v1', 'md', '')).toBe('v1.md');
+  });
+  it('strips unsafe title chars and truncates long titles', () => {
+    expect(exportFilename('v1', 'md', 'a<b>c:d"e/f\\g|h?i*j')).toBe('a_b_c_d_e_f_g_h_i_j-v1.md');
+    const long = 'x'.repeat(100);
+    expect(exportFilename('v1', 'md', long)).toBe(`${'x'.repeat(60)}-v1.md`);
+  });
 });
 
 describe('handleExport', () => {
@@ -114,7 +124,7 @@ describe('handleExport', () => {
     putTranscript(transcriptKey('youtube', 'v1'), tr);
     const d = deps();
     const r = await handleExport({ source: 'youtube', videoId: 'v1', kind: 'srt' }, d);
-    expect(r).toMatchObject({ ok: true, filename: 'v1.srt' });
+    expect(r).toMatchObject({ ok: true, filename: 'Test_Video-v1.srt' });
     if (r.ok) expect(r.content).toContain('00:00:00,000 --> 00:00:02,000');
     expect(d.fetchTranscript).not.toHaveBeenCalled();
   });
@@ -137,7 +147,7 @@ describe('handleExport', () => {
     const d = deps();
     await handleSummarize({ source: 'youtube', videoId: 'v1' }, d);
     const r = await handleExport({ source: 'youtube', videoId: 'v1', kind: 'md' }, d);
-    expect(r).toMatchObject({ ok: true, filename: 'v1.md' });
+    expect(r).toMatchObject({ ok: true, filename: 'Test_Video-v1.md' });
     if (r.ok) {
       expect(r.content).toContain('# Test Video'); // title 来自 transcript
       expect(r.content).toContain('TLDR');
@@ -155,7 +165,7 @@ describe('handleExport', () => {
     const d = deps();
     await handleSummarize({ source: 'bilibili', videoId: 'BV1', cid: 100 }, d);
     const r = await handleExport({ source: 'bilibili', videoId: 'BV1', cid: 100, kind: 'md' }, d);
-    expect(r).toMatchObject({ ok: true, filename: 'BV1-c100.md' });
+    expect(r).toMatchObject({ ok: true, filename: 'Test_Video-BV1-c100.md' });
     if (r.ok) expect(r.content).toContain('https://www.bilibili.com/video/BV1');
   });
   it('md: cache miss asks user to summarize first', async () => {

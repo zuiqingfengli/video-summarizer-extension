@@ -44,8 +44,20 @@ export function buildMarkdown(s: Summary, meta: { title: string; url?: string })
   return lines.join('\n');
 }
 
-export function exportFilename(videoId: string, kind: 'md' | 'srt'): string {
+// 文件名净化：Unicode 感知（\w 只覆盖 ASCII——中文标题会全塌成 '_'，须 \p{L}\p{N}）。
+// 路径字符/控制字符 → '_'；空白、连续 '_'、首尾 '_.' 收敛；截断防超长路径
+function safeName(s: string, max = 60): string {
+  return s
+    .replace(/\s+/g, '_')
+    .replace(/[^\p{L}\p{N}._-]/gu, '_')
+    .replace(/_{2,}/g, '_')
+    .replace(/^[_.]+|[_.]+$/g, '')
+    .slice(0, max);
+}
+
+export function exportFilename(videoId: string, kind: 'md' | 'srt', title?: string): string {
   // videoId 本身一般安全（BV/yt id 无路径字符），但过一遍 sanitize 更稳
-  const safe = videoId.replace(/[^\w.-]/g, '_');
-  return `${safe}.${kind}`;
+  const safe = safeName(videoId, 80);
+  const t = title ? safeName(title) : '';
+  return `${t ? `${t}-` : ''}${safe}.${kind}`;
 }
