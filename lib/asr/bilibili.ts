@@ -396,5 +396,5 @@ export async function transcribeBilibiliAudio(
     coverageSec = lastEnd;
   }
   if (partial && lastEnd) coverageSec = lastEnd;
-  return { videoId: bvid, title: '', trackKind: 'auto', language, segments, resolvedCid: cid, partial, coverageSec };
+  return { videoId: bvid, title: '', trackKind: 'auto', language, segments, resolvedCid: cid, via: 'asr', partial, coverageSec };
 }

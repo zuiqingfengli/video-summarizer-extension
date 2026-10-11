@@ -221,7 +221,7 @@ export async function handleSummarize(req: SummarizeRequest, deps?: Partial<Deps
     // 为空时退回请求携带的页面标题
     // 附带字幕归属视频标题——若与页面标题不符说明拿错视频/分P，一眼可诊断
     const part = transcript.partial ? ` | ⚠仅前${Math.round((transcript.coverageSec ?? 0) / 60)}分钟` : '';
-    const debug = `req cid=${req.cid ?? 'viewAPI'} p=${req.p ?? 1} | vid=${req.videoId} | ${transcript.trackKind}/${transcript.language ?? '-'} ${transcript.segments.length}段${part} | c${transcript.resolvedCid ?? '-'}「${transcript.title?.slice(0, 18) || '-'}」`;
+    const debug = `req cid=${req.cid ?? 'viewAPI'} p=${req.p ?? 1} | vid=${req.videoId} | ${transcript.trackKind}${transcript.via ? `@${transcript.via}` : ''}/${transcript.language ?? '-'} ${transcript.segments.length}段${part} | c${transcript.resolvedCid ?? '-'}「${transcript.title?.slice(0, 18) || '-'}」`;
     return { ok: true, summary, title, debug };
   } catch (e: any) {
     return errorResult(e);
@@ -396,7 +396,7 @@ export async function handleGetTranscript(req: VideoRef, deps?: Partial<Deps>): 
     if (!t.segments.length) throw new VideoSummaryError('NO_CAPTIONS', '字幕内容为空');
     // 溯源行：字幕归属 cid + 服务端标题 + 段数——内容再不对时一眼可辨是
     // 键串了还是数据本身就错
-    const debug = `p${req.p ?? 1} c${t.resolvedCid ?? req.cid ?? '-'}「${(t.title || '').slice(0, 18) || '-'}」${t.segments.length}段 ${t.trackKind}/${t.language ?? '-'}`;
+    const debug = `p${req.p ?? 1} c${t.resolvedCid ?? req.cid ?? '-'}「${(t.title || '').slice(0, 18) || '-'}」${t.segments.length}段 ${t.trackKind}${t.via ? `@${t.via}` : ''}/${t.language ?? '-'}`;
     return { ok: true, segments: t.segments, title: t.title || req.title || '', trackKind: t.trackKind, language: t.language, debug };
   } catch (e: any) {
     return errorResult(e);

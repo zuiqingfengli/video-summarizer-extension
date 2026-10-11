@@ -171,6 +171,48 @@ describe('fetchBilibiliTranscript', () => {
     expect(conclUrl).toMatch(/w_rid=[0-9a-f]{32}/);
   });
 
+  it('conclusion 多P字幕数组按当前分P选择，不固定取[0]', async () => {
+    const v2 = { code: 0, data: { title: '整稿', subtitle: { subtitles: [] } } };
+    const nav = {
+      code: 0,
+      data: {
+        wbi_img: {
+          img_url: 'https://i0.hdslb.com/bfs/wbi/7cd084941338484aae1ad9425b84077c.png',
+          sub_url: 'https://i0.hdslb.com/bfs/wbi/4932caff0ff746eab6f01bf08b70ac45.png',
+        },
+      },
+    };
+    const view = { code: 0, data: { owner: { mid: 1 }, pages: [{ cid: 7, part: '上' }, { cid: 8, part: '下' }] } };
+    const concl = {
+      code: 0,
+      data: {
+        model_result: {
+          result_type: 2, summary: 'S',
+          subtitle: [
+            { cid: 7, part: '上', part_subtitle: [{ content: 'P1的话', start_timestamp: 0, end_timestamp: 5 }] },
+            { cid: 8, part: '下', part_subtitle: [{ content: 'P2的话', start_timestamp: 0, end_timestamp: 9 }] },
+          ],
+        },
+      },
+    };
+    const fetcher = vi.fn(async (url: string) => {
+      if (url.includes('/x/player/v2')) return { ok: true, json: async () => v2 };
+      if (url.includes('/web-interface/nav')) return { ok: true, json: async () => nav };
+      if (url.includes('/x/player/wbi/v2')) return { ok: true, json: async () => ({ code: 0, data: { subtitle: { subtitles: [] } } }) };
+      if (url.includes('/web-interface/view?')) return { ok: true, json: async () => view };
+      if (url.includes('conclusion/get')) return { ok: true, json: async () => concl };
+      throw new Error(`unexpected url: ${url}`);
+    });
+    // P2（cid=8）：必须命中第 2 条字幕而非固定 [0]
+    const t2 = await fetchBilibiliTranscript('BV1', 8, fetcher as any, 2);
+    expect(t2.segments).toHaveLength(1);
+    expect(t2.segments[0].text).toBe('P2的话');
+    expect(t2.via).toBe('concl');
+    // 分P序数越界/无法定位 → 落到 [p-1] 兜底或 NO_CAPTIONS，绝不静默用 P1
+    const t1 = await fetchBilibiliTranscript('BV1', 7, fetcher as any, 1);
+    expect(t1.segments[0].text).toBe('P1的话');
+  });
+
   it('conclusion 无 AI 字幕字段 → 仍抛 NO_CAPTIONS 走 ASR', async () => {
     const nav = {
       code: 0,

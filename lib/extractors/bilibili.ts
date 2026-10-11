@@ -119,6 +119,25 @@ async function fetchPlayerV2Data(bvid: string, cid: number, fetcher: typeof fetc
   return j?.data;
 }
 
+// conclusion model_result.subtitle[] 对多P整稿是分P条目数组：按 cid 精确匹配 →
+// 分P名匹配 → 分P序数定位当前分P；全落空返回 null（宁可 NO_CAPTIONS 走 ASR，
+// 也不能像固定 [0] 那样把 P1 字幕用到任意分P——整稿标题一致，错得毫无痕迹）
+function pickConclusionPart(subList: any[], cid: number, pages: any[] | undefined, p: number): any {
+  if (!subList.length) return null;
+  if (subList.length === 1) return subList[0];
+  const byCid = subList.find(s => Number(s?.cid) === cid);
+  if (byCid) return byCid;
+  const partTitle = normTitle(pages?.[p - 1]?.part);
+  if (partTitle) {
+    const byPart = subList.find(s => {
+      const t = normTitle(s?.part ?? s?.title);
+      return t === partTitle || (t.length >= 4 && partTitle.length >= 4 && (t.includes(partTitle) || partTitle.includes(t)));
+    });
+    if (byPart) return byPart;
+  }
+  return subList[p - 1] ?? null;
+}
+
 export async function fetchBilibiliTranscript(
   bvid: string, cid: number, fetcher: typeof fetch = fetch, p = 1,
 ): Promise<TranscriptResult> {
@@ -137,6 +156,7 @@ export async function fetchBilibiliTranscript(
   }
   let subs: any[] = Array.isArray(data?.subtitle?.subtitles) ? data.subtitle.subtitles : [];
   let subUrl = String(subs[0]?.subtitle_url ?? '');
+  let via = 'v2';
   if (!subs.length || !subUrl) {
     // 普通 v2 不返回字幕时，走 WBI 签名的 wbi/v2 兜底（AI 字幕常只在该接口返回）。
     // WBI 响应同样要做归属校验——签名参数按 cid 取数，错 cid 返回错视频数据
@@ -153,8 +173,12 @@ export async function fetchBilibiliTranscript(
       const view = await fetchViewData(bvid, fetcher).catch(() => null);
       const upMid = Number(view?.owner?.mid) || undefined;
       const concl = await fetchWbiConclusion(bvid, cid, upMid, fetcher);
-      const aiParts: any[] = Array.isArray(concl?.subtitle?.[0]?.part_subtitle)
-        ? concl.subtitle[0].part_subtitle : [];
+      const subList: any[] = Array.isArray(concl?.subtitle) ? concl.subtitle : [];
+      // 多P整稿的 subtitle[] 按分P组织——固定 [0] 会把 P1 字幕用到任意分P：
+      // data.title 是整稿标题（跨分P一致），面板标题仍对但内容整段串到 P1。
+      // 按 cid → 分P名 → 分P序数定位当前条目；定位不到宁可 NO_CAPTIONS 走 ASR
+      const aiEntry = pickConclusionPart(subList, cid, view?.pages, p);
+      const aiParts: any[] = Array.isArray(aiEntry?.part_subtitle) ? aiEntry.part_subtitle : [];
       const aiSegments = aiParts
         .map((s: any) => ({
           start: Number(s?.start_timestamp) || 0,
@@ -165,7 +189,7 @@ export async function fetchBilibiliTranscript(
       if (aiSegments.length) {
         return {
           videoId: bvid, title: data?.title ?? '',
-          trackKind: 'auto', language: 'zh', segments: aiSegments, resolvedCid: cid,
+          trackKind: 'auto', language: 'zh', segments: aiSegments, resolvedCid: cid, via: 'concl',
         };
       }
       throw new VideoSummaryError('NO_CAPTIONS', '该视频暂无字幕，暂不支持');
@@ -173,6 +197,7 @@ export async function fetchBilibiliTranscript(
     data = wbiData;
     subs = wbiSubs;
     subUrl = wbiSubUrl;
+    via = 'wbi';
   }
   const subRes = await fetcher(normalizeSubUrl(subUrl), { credentials: 'include' });
   if (!subRes.ok) throw new VideoSummaryError('FETCH_FAILED', `字幕请求失败 ${subRes.status}`);
@@ -189,6 +214,7 @@ export async function fetchBilibiliTranscript(
     title: data?.title ?? '',
     trackKind: String(subs[0].lan).startsWith('ai-') ? 'auto' : 'uploaded',
     language: subs[0].lan,
+    via,
     segments,
     resolvedCid: cid, // 可能是 bvid 校验后重新解析的值——下游必须用此 cid 而非入参
   };
