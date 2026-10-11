@@ -86,7 +86,9 @@ export default defineBackground(() => {
             // 进度/流式增量经 PROGRESS 消息推回发起标签页（面板渲染骨架屏文案与实时输出）；
             // delta 合并发送防消息洪泛，响应前 flush 排空残 buffer
             const sender = tabId === undefined ? undefined : createProgressSender(
-              info => browser.tabs.sendMessage(tabId, { type: MT.PROGRESS, ...info }).catch(() => {}));
+              // reqId 回显：同标签页 SPA 换视频后旧请求仍在飞，无关联号的推送
+              // 会被新面板误收——页面侧按 reqId 丢弃不属于自己请求的流量
+              info => browser.tabs.sendMessage(tabId, { type: MT.PROGRESS, reqId: m.reqId, ...info }).catch(() => {}));
             try {
               sendResponse(await diagged(`sum.${m.source}`, handleSummarize(m, deps, sender?.report)));
             } finally {

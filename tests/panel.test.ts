@@ -139,6 +139,59 @@ describe('SummaryPanel payload cache', () => {
   });
 });
 
+describe('SummaryPanel cross-video isolation', () => {
+  // SPA 换视频后旧视频的在飞请求仍会推 PROGRESS——reqId 关联过滤非本请求的流量
+  it('drops PROGRESS that does not carry this panel request reqId', async () => {
+    let resolveSum!: (v: any) => void;
+    sendMessage.mockImplementation((m: any) => {
+      if (m?.type === MT.GET_SETTINGS) return Promise.resolve({ ok: true, settings: {} });
+      if (m?.type === MT.SUMMARIZE) return new Promise(r => { resolveSum = r; });
+      return Promise.resolve({ ok: true });
+    });
+    const panel = makePanel(vi.fn().mockResolvedValue(PAYLOAD));
+    await flush();
+    (panel as any).open();
+    const pending = panel.summarize();
+    await flush();
+    const reqId = (callsOf(MT.SUMMARIZE)[0][0] as any).reqId;
+    expect(typeof reqId).toBe('string');
+    const sv = shadowOf(panel).querySelector('.vs-summary-view')!;
+    panel.onProgress({ stage: 'stream', delta: 'OTHER_VIDEO', reqId: 'zzz' });
+    panel.onProgress({ stage: 'stream', delta: 'NO_ID' }); // 无 reqId 的也拒收
+    expect(sv.textContent).not.toContain('OTHER_VIDEO');
+    expect(sv.textContent).not.toContain('NO_ID');
+    panel.onProgress({ stage: 'stream', delta: 'MINE', reqId });
+    expect(sv.textContent).toContain('MINE');
+    resolveSum({ ok: true, summary: { tldr: 'tl', keyPoints: [], chapters: [] } });
+    await pending;
+  });
+
+  // isCurrent=false 等价于面板归属的页面已换：不发请求、不回写
+  it('never issues requests once the page has moved on', async () => {
+    const panel = new SummaryPanel(vi.fn().mockResolvedValue(PAYLOAD), undefined, () => false);
+    panels.push(panel);
+    await flush();
+    (panel as any).open();
+    await panel.summarize();
+    expect(callsOf(MT.SUMMARIZE)).toHaveLength(0);
+  });
+
+  // payload 解析期间页面已切走（getPayload 返回后 alive() 才为假）→ 不发起付费调用
+  it('aborts the paid call when navigation happened mid-payload', async () => {
+    let current = true;
+    const panel = new SummaryPanel(
+      vi.fn().mockImplementation(async () => { current = false; return PAYLOAD; }),
+      undefined,
+      () => current,
+    );
+    panels.push(panel);
+    await flush();
+    (panel as any).open();
+    await panel.summarize();
+    expect(callsOf(MT.SUMMARIZE)).toHaveLength(0);
+  });
+});
+
 describe('panel list-items (untrusted-content safety)', () => {
   it('ccRow assigns text via textContent and seeks on click', () => {
     const onSeek = vi.fn();

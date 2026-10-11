@@ -40,7 +40,9 @@ export interface LLMProvider {
 }
 // SW→content 进度/流式推送：面板据此更新骨架屏文案与实时输出
 export type ProgressStage = 'transcript' | 'asr' | 'asr_chunk' | 'notes' | 'reduce' | 'stream';
-export interface ProgressInfo { stage: ProgressStage; i?: number; n?: number; delta?: string }
+// reqId 是发起方生成的请求级关联号——SPA 换视频后旧请求仍在飞，
+// 无 reqId 的 PROGRESS 会跨面板串播（旧视频流式增量灌进新面板）
+export interface ProgressInfo { stage: ProgressStage; i?: number; n?: number; delta?: string; reqId?: string }
 export type ProgressReporter = (info: ProgressInfo) => void;
 export type ProviderMode = 'auto' | 'byok' | 'nano';
 export interface Settings {

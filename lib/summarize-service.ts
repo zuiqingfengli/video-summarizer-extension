@@ -21,6 +21,7 @@ import { videoUrl, recordHistoryEntry, listHistory } from './history';
 export interface SummarizeRequest extends VideoRef {
   regenerate?: boolean;
   tracks?: CaptionTrack[];   // YouTube: content script 已从页面收集
+  reqId?: string;            // 面板生成的请求关联号——PROGRESS 回显用，防跨面板串播
 }
 export type SummarizeResponse =
   | { ok: true; summary: Summary; title?: string; debug?: string; fromCache?: boolean }

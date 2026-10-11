@@ -26,6 +26,9 @@ export class SummaryPanel {
   private qaInFlight = false;    // ASK_VIDEO 在飞
   private webOn = false;         // 问答「联网」chip 状态（面板生命周期内记忆）
   private destroyed = false;
+  // 当前 summarize 请求的关联号：SW 在 PROGRESS 推送里回显——
+  // 同标签页内上一个视频的在飞请求进度不会串进本面板（SPA 轮询销毁有窗口期）
+  private activeReqId: string | undefined;
   private tracks: CaptionTrack[] = [];
   private mmLoaded = false;      // 导图已生成过——tab 重复切换不重发请求
   private ccLoaded = false;      // 字幕已加载过
@@ -40,6 +43,9 @@ export class SummaryPanel {
   constructor(
     private getPayload: (pickedTrack?: CaptionTrack) => Promise<PanelPayload | null>,
     private getTracks?: () => Promise<CaptionTrack[]>,
+    // 页面归属守卫：check() 轮询有窗口期（B站 1.5s），期间旧视频请求仍在飞——
+    // isCurrent 由 content.ts 绑定到创建时的页面 key，任何回写/发请求前必须仍为真
+    private isCurrent: () => boolean = () => true,
   ) {
     this.root = document.createElement('div');
     this.shadow = this.root.attachShadow({ mode: 'closed' }); // closed：防页面脚本合成点击触发付费调用
@@ -58,12 +64,18 @@ export class SummaryPanel {
     this.root.style.display = document.fullscreenElement ? 'none' : '';
   };
 
+  // 存活校验：destroyed 由 check() 轮询后置位——轮询窗口内面板 DOM 还在、
+  // 请求也在飞；isCurrent 即时判定，把"旧视频的回写/发请求"窗口压到 0
+  private alive(): boolean {
+    return !this.destroyed && this.isCurrent();
+  }
+
   // panelDefaultOpen：自动展开并总结；autoSummarize：不展开但后台预生成
   // （点开即缓存命中，"秒开"感知）。best-effort——读设置失败不阻塞 FAB 手动路径。
   private async maybeAutoOpen() {
     try {
       const res = await browser.runtime.sendMessage({ type: MT.GET_SETTINGS }) as SettingsResponse;
-      if (this.destroyed) return;
+      if (!this.alive()) return;
       if (res?.settings?.panelDefaultOpen) { this.open(); void this.summarize(); }
       else if (res?.settings?.autoSummarize) void this.summarize();
     } catch { /* 忽略：保持 FAB 手动入口可用 */ }
@@ -155,7 +167,12 @@ export class SummaryPanel {
     let p = this.payloadCache.get(key);
     if (!p) {
       p = Promise.resolve(this.getPayload(this.pickedTrack()));
-      p.catch(() => this.payloadCache.delete(key));
+      // reject 与 null（导航期取到的 payload 会被页面侧丢弃返回 null）都摘键——
+      // 留住 null 会让本面板后续所有动作静默空转
+      void p.then(
+        v => { if (v == null) this.payloadCache.delete(key); },
+        () => this.payloadCache.delete(key),
+      );
       this.payloadCache.set(key, p);
     }
     return p;
@@ -166,7 +183,7 @@ export class SummaryPanel {
     if (!this.getTracks) return;
     try {
       const tracks = await this.getTracks();
-      if (this.destroyed || !Array.isArray(tracks) || tracks.length < 2) return;
+      if (!this.alive() || !Array.isArray(tracks) || tracks.length < 2) return;
       const sel = this.shadow.querySelector<HTMLSelectElement>('.vs-track');
       if (!sel) return;
       this.tracks = tracks;
@@ -186,7 +203,7 @@ export class SummaryPanel {
 
   // Alt+S 快捷键：开=展开并总结；关=收面板回 FAB
   toggle() {
-    if (this.destroyed) return;
+    if (!this.alive()) return;
     if (this.shadow.querySelector('.vs-panel')) this.close();
     else { this.open(); void this.summarize(); }
   }
@@ -276,7 +293,9 @@ export class SummaryPanel {
   // SW PROGRESS 推送：阶段文案更新骨架屏 hint；stream 增量切换为实时滚动输出
   // （流式产出是原始 JSON 文本——逐字显示="正在生成"的强感知，完成后被结构化渲染替换）
   onProgress(info: ProgressInfo) {
-    if (this.destroyed || this.state !== 'loading') return;
+    if (!this.alive() || this.state !== 'loading') return;
+    // 请求级关联：非本面板发起的 PROGRESS（同标签页旧视频的在飞请求）丢弃
+    if (info.reqId !== this.activeReqId) return;
     const sv = this.summaryView();
     if (!sv) return;
     if (info.stage === 'stream' && typeof info.delta === 'string' && info.delta) {
@@ -318,7 +337,7 @@ export class SummaryPanel {
   }
 
   async summarize(regenerate = false) {
-    if (this.destroyed) return;
+    if (!this.alive()) return;
     // 防并发：请求进行中不重复发起（避免重复付费调用）；重开的面板仅恢复 loading 态
     if (this.inFlight) { this.showLoading(); this.setBtnDisabled('.vs-regen', true); return; }
     this.inFlight = true;
@@ -327,9 +346,11 @@ export class SummaryPanel {
     this.showLoading();
     try {
       const payload = await this.payload();
-      if (!payload) return;
-      const res = await this.sendRequest<SummarizeResponse>({ type: MT.SUMMARIZE, regenerate, ...payload });
-      if (this.destroyed) return;
+      if (!payload || !this.alive()) return;
+      const reqId = crypto.randomUUID();
+      this.activeReqId = reqId;
+      const res = await this.sendRequest<SummarizeResponse>({ type: MT.SUMMARIZE, regenerate, reqId, ...payload });
+      if (!this.alive()) return;
       const sv = this.summaryView();
       if (!sv) return; // 面板已关闭；inFlight 在 finally 复位，结果直接丢弃
       if (res?.ok) {
@@ -351,7 +372,7 @@ export class SummaryPanel {
         });
       }
     } catch (e: any) {
-      if (this.destroyed) return;
+      if (!this.alive()) return;
       if (this.isDeadContext(e)) { this.showContextInvalidated(); return; }
       const sv = this.summaryView();
       if (!sv) return;
@@ -367,7 +388,7 @@ export class SummaryPanel {
 
   // 导图请求每次都走后台（后台有 'mm' 前缀缓存，重复点开开销小）
   private async showMindmap() {
-    if (this.destroyed) return;
+    if (!this.alive()) return;
     // 与 summarize dedupe 同构：在飞时切到导图 tab，恢复 loading 态而非静默无反应
     if (this.mmInFlight) {
       const mv0 = this.mindmapView();
@@ -382,9 +403,9 @@ export class SummaryPanel {
     this.setActiveTab('mm');
     try {
       const payload = await this.payload();
-      if (!payload) return;
+      if (!payload || !this.alive()) return;
       const res = await this.sendRequest<MindmapResponse>({ type: MT.MINDMAP, ...payload });
-      if (this.destroyed) return;
+      if (!this.alive()) return;
       const v = this.mindmapView();
       if (!v) return;
       if (res?.ok) {
@@ -396,7 +417,7 @@ export class SummaryPanel {
         v.querySelector('.vs-retry')?.addEventListener('click', () => void this.showMindmap());
       }
     } catch (e: any) {
-      if (this.destroyed) return;
+      if (!this.alive()) return;
       if (this.isDeadContext(e)) { this.showContextInvalidated(); return; }
       const v = this.mindmapView();
       if (!v) return;
@@ -418,9 +439,9 @@ export class SummaryPanel {
     if (list) list.innerHTML = '<div class="vs-skel"><span class="vs-sk" style="width:70%"></span><span class="vs-sk" style="width:85%"></span><span class="vs-sk" style="width:60%"></span></div>';
     try {
       const payload = await this.payload();
-      if (!payload) return;
+      if (!payload || !this.alive()) return;
       const res = await this.sendRequest<TranscriptViewResponse>({ type: MT.GET_TRANSCRIPT, ...payload });
-      if (this.destroyed) return;
+      if (!this.alive()) return;
       const l = this.ccView()?.querySelector<HTMLElement>('.vs-cc-list');
       if (!l) return;
       if (res?.ok) {
@@ -439,7 +460,7 @@ export class SummaryPanel {
         l.querySelector('.vs-retry')?.addEventListener('click', () => void this.showTranscript());
       }
     } catch (e: any) {
-      if (this.destroyed) return;
+      if (!this.alive()) return;
       if (this.isDeadContext(e)) { this.showContextInvalidated(); return; }
       const l = this.ccView()?.querySelector<HTMLElement>('.vs-cc-list');
       if (l) {
@@ -455,9 +476,9 @@ export class SummaryPanel {
   private async loadQaHistory() {
     try {
       const payload = await this.payload();
-      if (!payload) return;
+      if (!payload || !this.alive()) return;
       const res = await this.sendRequest<QaHistoryResponse>({ type: MT.GET_QA_HISTORY, ...payload });
-      if (this.destroyed || !res?.ok) return;
+      if (!this.alive() || !res?.ok) return;
       this.qaLoaded = true; // 仅成功置位：失败时下次切 tab 可重试
       if (!res.entries.length) return;
       const list = this.qaList();
@@ -469,21 +490,21 @@ export class SummaryPanel {
   }
 
   private async exportKind(kind: 'md' | 'srt') {
-    if (this.destroyed || this.expInFlight) return;
+    if (!this.alive() || this.expInFlight) return;
     this.expInFlight = true;
     this.setBtnDisabled('.vs-exp', true);
     try {
       const payload = await this.payload();
-      if (!payload) return;
+      if (!payload || !this.alive()) return;
       const res = await this.sendRequest<ExportResponse>({ type: MT.EXPORT, kind, ...payload });
-      if (this.destroyed) return;
+      if (!this.alive()) return;
       if (res?.ok) {
         this.download(res.filename, res.content, kind);
       } else {
         this.showNotice(errText(res, 'errExport'), () => void this.exportKind(kind));
       }
     } catch (e: any) {
-      if (this.destroyed) return;
+      if (!this.alive()) return;
       if (this.isDeadContext(e)) { this.showContextInvalidated(); return; }
       this.showNotice(String(e?.message ?? e), () => void this.exportKind(kind));
     } finally {
@@ -494,13 +515,13 @@ export class SummaryPanel {
 
   // 复制 Markdown：复用 EXPORT md 内容写剪贴板——Obsidian/Notion 原生支持 MD 粘贴
   private async copyMd() {
-    if (this.destroyed || this.expInFlight) return;
+    if (!this.alive() || this.expInFlight) return;
     this.expInFlight = true;
     try {
       const payload = await this.payload();
-      if (!payload) return;
+      if (!payload || !this.alive()) return;
       const res = await this.sendRequest<ExportResponse>({ type: MT.EXPORT, kind: 'md', ...payload });
-      if (this.destroyed) return;
+      if (!this.alive()) return;
       if (res?.ok) {
         await this.copyText(res.content);
         this.showNotice(t('noticeCopiedMd'));
@@ -508,7 +529,7 @@ export class SummaryPanel {
         this.showNotice(errText(res, 'errExport'), () => void this.copyMd());
       }
     } catch (e: any) {
-      if (this.destroyed) return;
+      if (!this.alive()) return;
       if (this.isDeadContext(e)) { this.showContextInvalidated(); return; }
       this.showNotice(String(e?.message ?? e), () => void this.copyMd());
     } finally {
@@ -548,15 +569,15 @@ export class SummaryPanel {
 
   // 分享：SW 端发 telegra.ph 匿名页，回链复制进剪贴板
   private async share() {
-    if (this.destroyed || this.expInFlight) return;
+    if (!this.alive() || this.expInFlight) return;
     if (!await this.confirmShare()) return;
-    if (this.destroyed) return;
+    if (!this.alive()) return;
     this.expInFlight = true;
     try {
       const payload = await this.payload();
-      if (!payload) return;
+      if (!payload || !this.alive()) return;
       const res = await this.sendRequest<ShareResponse>({ type: MT.SHARE, ...payload });
-      if (this.destroyed) return;
+      if (!this.alive()) return;
       if (res?.ok) {
         await this.copyText(res.url);
         this.showNotice(t('noticeShared'));
@@ -564,7 +585,7 @@ export class SummaryPanel {
         this.showNotice(errText(res, 'errShare'), () => void this.share());
       }
     } catch (e: any) {
-      if (this.destroyed) return;
+      if (!this.alive()) return;
       if (this.isDeadContext(e)) { this.showContextInvalidated(); return; }
       this.showNotice(String(e?.message ?? e), () => void this.share());
     } finally {
@@ -622,7 +643,7 @@ export class SummaryPanel {
   }
 
   private async ask() {
-    if (this.destroyed || this.qaInFlight) return;
+    if (!this.alive() || this.qaInFlight) return;
     const input = this.shadow.querySelector<HTMLInputElement>('.vs-qa-input');
     const q = input?.value.trim() ?? '';
     if (!q) return;
@@ -650,10 +671,10 @@ export class SummaryPanel {
   private async sendQuestion(q: string, item: HTMLElement) {
     try {
       const payload = await this.payload();
-      if (!payload) return;
+      if (!payload || !this.alive()) return;
       const res = await this.sendRequest<AskResponse>({ type: MT.ASK_VIDEO, question: q, web: this.webOn || undefined, ...payload });
       // item.isConnected：等待期间面板被关/视图被清则结果无处安放，丢弃
-      if (this.destroyed || !item.isConnected) return;
+      if (!this.alive() || !item.isConnected) return;
       const a = item.querySelector<HTMLElement>('.vs-qa-a');
       if (!a) return;
       if (res?.ok) {
@@ -668,7 +689,7 @@ export class SummaryPanel {
         this.addQaRetry(item, q);
       }
     } catch (e: any) {
-      if (this.destroyed || !item.isConnected) return;
+      if (!this.alive() || !item.isConnected) return;
       if (this.isDeadContext(e)) { this.showContextInvalidated(); return; }
       const a = item.querySelector<HTMLElement>('.vs-qa-a');
       if (!a) return;
@@ -689,7 +710,7 @@ export class SummaryPanel {
     btn.className = 'vs-retry vs-qa-retry';
     btn.textContent = t('btnRetry');
     btn.addEventListener('click', () => {
-      if (this.destroyed || this.qaInFlight) return;
+      if (!this.alive() || this.qaInFlight) return;
       const a = item.querySelector<HTMLElement>('.vs-qa-a');
       if (a) { a.classList.remove('vs-err'); a.textContent = t(this.webOn ? 'qaThinkingWeb' : 'qaThinking'); }
       item.querySelector('.vs-qa-src')?.remove();

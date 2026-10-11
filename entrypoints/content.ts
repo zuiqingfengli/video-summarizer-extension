@@ -101,6 +101,9 @@ export default defineContentScript({
           borrowPlayerCaptions,
           buildTag: `b${__BUILD_TS__}`,
         }, pickedTrack);
+        // 上面一串 await 期间用户可能已 SPA 切到下一个视频——重读 URL 校验，
+        // 漂移则弃（面板侧 alive() 也会拦，这里是把混合身份的 payload 挡在源头）
+        if (new URLSearchParams(location.search).get('v') !== videoId) return null;
         return {
           source: 'youtube', videoId, title, tracks, segments, capFetchError, pickedTrack,
           trackKind: track?.kind === 'asr' ? 'auto' : 'uploaded',
@@ -133,6 +136,8 @@ export default defineContentScript({
         if (domP >= 1 && domP <= pages.length) p = domP;
       }
       const cid = pages[p - 1]?.cid ?? init?.videoData?.cid;
+      // 同理：probe/fetch 期间导航漂移则弃——B站轮询销毁面板有 ≤1.5s 滞后
+      if (extractBvid(location.href) !== videoId) return null;
       return {
         source: 'bilibili', videoId, cid, p,
         title: init?.videoData?.title ?? document.title,
@@ -156,7 +161,9 @@ export default defineContentScript({
       if (key === currentVideoId) return;
       currentVideoId = key;
       panel?.destroy();
-      panel = videoId ? new SummaryPanel(getPayload, getTracks) : null;
+      // isCurrent 闭包绑定创建时的 key：轮询窗口期内旧面板的在飞请求/回写
+      // 由面板 alive() 即时拦截，不等下一次 check()
+      panel = videoId ? new SummaryPanel(getPayload, getTracks, () => currentVideoId === key) : null;
     };
 
     // Alt+S 快捷键（SW commands.onCommand 转发）；非视频页 panel 为 null 无操作
