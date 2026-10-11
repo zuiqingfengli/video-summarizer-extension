@@ -44,6 +44,9 @@ export function putTranscriptFor(
   source: string, ref: { videoId: string; cid?: number; p?: number; pickedTrack?: CaptionTrack },
   t: TranscriptResult, storage?: KVStore,
 ): void {
+  // 可疑转写（标题零命中的错轨）不入库——一次坏运程不该把键位长期毒化，
+  // 下次打开重试时级联自查仍有机会拿到干净轨
+  if (t.suspicious) return;
   const resolved = source === 'bilibili' ? (t.resolvedCid ?? ref.cid) : ref.cid;
   const tm = trackMark(ref.pickedTrack);
   const main = transcriptKey(source, ref.videoId, resolved, ref.p, tm);

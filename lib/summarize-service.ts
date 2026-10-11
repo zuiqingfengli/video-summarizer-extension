@@ -214,9 +214,10 @@ export async function handleSummarize(req: SummarizeRequest, deps?: Partial<Deps
     putTranscriptFor(req.source, req, transcript, d.storage);
     // 降级结果（rawText）可能是瞬时故障导致，不缓存——下次打开应重试
     // ASR 部分转写同理不缓存——配额恢复后重试应拿全量而非命中残缺结果
+    // 可疑转写（错轨内容）产出的总结同样不缓存——避免坏运程结果被 sum: 键粘住
     // setCached 失败（配额满/序列化错误）不应把成功结果变成报错
     const title = transcript.title || req.title;
-    if (!summary.rawText && !transcript.partial) {
+    if (!summary.rawText && !transcript.partial && !transcript.suspicious) {
       // 顺带写展示元数据：历史页按 _title/_url 渲染，不从键反推；
       // 成功后登记 idx:history 索引（listHistory 不再全表扫）
       await setCached(writeKey, {
