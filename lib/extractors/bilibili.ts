@@ -218,8 +218,9 @@ export async function fetchBilibiliTranscript(
       throw new VideoSummaryError('FETCH_FAILED', '分P数据异常，请刷新页面重试');
     }
   }
-  // 标题锚点：data.title 常为空（v2 不返标题字段），用页面标题兜底——错轨检测的锚
-  const anchorTitle = String(data?.title ?? expectedTitle ?? '');
+  // 标题锚点：data.title 常为空（v2 不返标题字段），用页面标题兜底——错轨检测的锚。
+  // 注意必须用 || 而非 ??：v2 若返回 title:''（空串非 undefined），?? 不兜底 → 锚点恒空 → 校验失效
+  const anchorTitle = String(data?.title || expectedTitle || '');
   let via = 'v2';
   let picked = await fetchTrackFrom(
     Array.isArray(data?.subtitle?.subtitles) ? data.subtitle.subtitles : [],

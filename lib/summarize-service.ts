@@ -84,8 +84,20 @@ export const defaultFetchTranscript: Deps['fetchTranscript'] = async (req, setti
   try {
     // fetchBilibiliTranscript 内部可能因 bvid 校验失败重新解析 cid——resolvedCid 以返回值为准
     // expectedTitle=页面标题：v2 不返标题字段时错轨检测仍以页标题为锚
-    return await fetchBilibiliTranscript(
+    const t = await fetchBilibiliTranscript(
       req.videoId, cid, fetch, req.p ?? 1, req.pickedTrack?.languageCode, req.title ?? req.pageTitle);
+    // 轨内容可疑（与标题零命中）且配置了 ASR → 音频是地面真值，转写优先；
+    // ASR 失败/未配置仍返回可疑轨（带标记）——有错的字幕也比没有强
+    const asrOk = settings.asrEnabled && settings.asrApiKey
+      && /^https?:\/\//i.test(String(settings.asrEndpoint ?? '').trim());
+    if (t.suspicious && asrOk) {
+      try {
+        const asr = await transcribeBilibiliAudio(
+          req.videoId, req.p ?? 1, settings, fetch, progress, req.pageTitle ?? req.title, fetchAudio);
+        return { ...asr, resolvedCid: asr.resolvedCid ?? t.resolvedCid ?? cid };
+      } catch { /* 转写失败回落可疑轨 */ }
+    }
+    return t;
   } catch (e) {
     // 无字幕且配置了 ASR：B站音频流 → Whisper 兼容端点转写兜底（YouTube 音频提取成本高，暂不兜底）
     const noCaps = e instanceof VideoSummaryError && e.code === 'NO_CAPTIONS';
