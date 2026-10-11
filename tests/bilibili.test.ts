@@ -77,6 +77,29 @@ describe('fetchBilibiliTranscript', () => {
     expect(fetcher.mock.calls[1][1]).toEqual({ credentials: 'include' });
   });
 
+  it('pickedLan 显式选轨：多轨列表不取 [0]，选中指定轨', async () => {
+    // 轨列表 [错轨ai-zh, 正轨zh-CN]——抽签取[0]正是"内容对不上"的来源
+    const player = { code: 0, data: { title: 'T', subtitle: { subtitles: [
+      { lan: 'ai-zh', subtitle_url: '//a/wrong.json' },
+      { lan: 'zh-CN', subtitle_url: '//a/right.json' },
+    ] } } };
+    const fetcher = vi.fn(async (url: string) => {
+      if (url.includes('/x/player/v2')) return { ok: true, json: async () => player };
+      if (url === 'https://a/right.json') return { ok: true, json: async () => ({ body: [{ from: 0, to: 1, content: '正轨' }] }) };
+      if (url === 'https://a/wrong.json') return { ok: true, json: async () => ({ body: [{ from: 0, to: 1, content: '错轨' }] }) };
+      throw new Error(`unexpected url: ${url}`);
+    });
+    const t = await fetchBilibiliTranscript('BV1', 1, fetcher as any, 1, 'zh-CN');
+    expect(t.language).toBe('zh-CN');
+    expect(t.segments[0].text).toBe('正轨');
+    // 未指定轨 → 维持 [0] 默认（B站默认轨语义）
+    const t2 = await fetchBilibiliTranscript('BV1', 1, fetcher as any);
+    expect(t2.language).toBe('ai-zh');
+    // 选轨失效（轨被下架）→ 回退 [0] 而不是取不到字幕
+    const t3 = await fetchBilibiliTranscript('BV1', 1, fetcher as any, 1, 'en');
+    expect(t3.language).toBe('ai-zh');
+  });
+
   it('ai- lan track → trackKind auto', async () => {
     const player = { code: 0, data: { title: 'T', subtitle: { subtitles: [{ lan: 'ai-zh', subtitle_url: '//a/b.json' }] } } };
     const fetcher = vi.fn()

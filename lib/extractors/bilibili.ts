@@ -140,8 +140,13 @@ function pickConclusionPart(subList: any[], cid: number, pages: any[] | undefine
   return pages?.length === subList.length ? (subList[p - 1] ?? null) : null;
 }
 
+// 轨选择：字幕轨列表里可能混错轨（换源后 B站残留的错视频 AI 轨等），
+// subtitles[0] 抽签式取轨是"内容对不上"的来源——用户显式选轨优先，否则 [0]
+const pickSub = (subs: any[], lan?: string) =>
+  (lan ? subs.find(s => s?.lan === lan) : undefined) ?? subs[0];
+
 export async function fetchBilibiliTranscript(
-  bvid: string, cid: number, fetcher: typeof fetch = fetch, p = 1,
+  bvid: string, cid: number, fetcher: typeof fetch = fetch, p = 1, pickedLan?: string,
 ): Promise<TranscriptResult> {
   // 归属校验：响应必须同时匹配请求的 bvid 与 cid——多P视频所有分P共享同一 bvid，
   // 只验 bvid 拦不住"错分P数据"：player/v2 按 cid 取数，cid 属于别的分P/视频时
@@ -157,7 +162,8 @@ export async function fetchBilibiliTranscript(
     }
   }
   let subs: any[] = Array.isArray(data?.subtitle?.subtitles) ? data.subtitle.subtitles : [];
-  let subUrl = String(subs[0]?.subtitle_url ?? '');
+  let sub = pickSub(subs, pickedLan);
+  let subUrl = String(sub?.subtitle_url ?? '');
   let via = 'v2';
   if (!subs.length || !subUrl) {
     // 普通 v2 不返回字幕时，走 WBI 签名的 wbi/v2 兜底（AI 字幕常只在该接口返回）。
@@ -167,7 +173,8 @@ export async function fetchBilibiliTranscript(
       throw new VideoSummaryError('FETCH_FAILED', '分P数据异常，请刷新页面重试');
     }
     const wbiSubs: any[] = Array.isArray(wbiData?.subtitle?.subtitles) ? wbiData.subtitle.subtitles : [];
-    const wbiSubUrl = String(wbiSubs[0]?.subtitle_url ?? '');
+    const wbiSub = pickSub(wbiSubs, pickedLan);
+    const wbiSubUrl = String(wbiSub?.subtitle_url ?? '');
     if (!wbiSubs.length || !wbiSubUrl) {
       // 官方 AI 产物兜底：conclusion 接口可能带 B站官方 ASR 字幕（subtitle[].part_subtitle
       // 含逐段时间戳）——命中直接当字幕用，免音频下载/免 ASR key/免配额。
@@ -198,6 +205,7 @@ export async function fetchBilibiliTranscript(
     }
     data = wbiData;
     subs = wbiSubs;
+    sub = wbiSub;
     subUrl = wbiSubUrl;
     via = 'wbi';
   }
@@ -214,8 +222,8 @@ export async function fetchBilibiliTranscript(
   return {
     videoId: bvid,
     title: data?.title ?? '',
-    trackKind: String(subs[0].lan).startsWith('ai-') ? 'auto' : 'uploaded',
-    language: subs[0].lan,
+    trackKind: String(sub.lan).startsWith('ai-') ? 'auto' : 'uploaded',
+    language: sub.lan,
     via,
     segments,
     resolvedCid: cid, // 可能是 bvid 校验后重新解析的值——下游必须用此 cid 而非入参

@@ -83,7 +83,7 @@ export const defaultFetchTranscript: Deps['fetchTranscript'] = async (req, setti
   const cid = req.cid ?? await resolveBilibiliCid(req.videoId, req.p ?? 1);
   try {
     // fetchBilibiliTranscript 内部可能因 bvid 校验失败重新解析 cid——resolvedCid 以返回值为准
-    return await fetchBilibiliTranscript(req.videoId, cid, fetch, req.p ?? 1);
+    return await fetchBilibiliTranscript(req.videoId, cid, fetch, req.p ?? 1, req.pickedTrack?.languageCode);
   } catch (e) {
     // 无字幕且配置了 ASR：B站音频流 → Whisper 兼容端点转写兜底（YouTube 音频提取成本高，暂不兜底）
     const noCaps = e instanceof VideoSummaryError && e.code === 'NO_CAPTIONS';

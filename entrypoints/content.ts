@@ -37,13 +37,31 @@ export default defineContentScript({
       } catch { return undefined; }
     };
 
-    // 轻量轨列表探针：只取轨道不抓字幕，供面板下拉选择（B站轨在 SW 侧解析，不列）
-    const getTracks = async () => {
-      if (!isYoutube) return [];
-      const pr = await probePage<any>(
-        'document.querySelector("#movie_player")?.getPlayerResponse?.() ?? window.ytInitialPlayerResponse'
-      );
-      return getCaptionTracks(pr);
+    // 轻量轨列表探针：只取轨道不抓字幕，供面板下拉选择。
+    // B站轨列表来自 player/v2（页面上下文带登录态）——轨列表可能混错轨，
+    // 显式选轨是用户唯一的逃生通道；cid 解析沿用 getPayload 的同套身份
+    const getTracks = async (): Promise<CaptionTrack[]> => {
+      if (isYoutube) {
+        const pr = await probePage<any>(
+          'document.querySelector("#movie_player")?.getPlayerResponse?.() ?? window.ytInitialPlayerResponse'
+        );
+        return getCaptionTracks(pr);
+      }
+      try {
+        const pl = await getPayload();
+        if (!pl?.videoId || !pl.cid) return [];
+        const j = await fetch(
+          `https://api.bilibili.com/x/player/v2?bvid=${encodeURIComponent(pl.videoId)}&cid=${pl.cid}`,
+          { credentials: 'include' },
+        ).then(r => r.json());
+        const subs: any[] = Array.isArray(j?.data?.subtitle?.subtitles) ? j.data.subtitle.subtitles : [];
+        return subs.map(s => ({
+          baseUrl: '',
+          languageCode: String(s.lan ?? ''),
+          name: String(s.lan_doc ?? ''),
+          kind: String(s.lan ?? '').startsWith('ai-') ? 'asr' : undefined,
+        }));
+      } catch { return []; }
     };
 
     // payload 在 summarize 时惰性收集：SPA 切换视频后 tracks/cid 取当前页最新值
@@ -147,6 +165,7 @@ export default defineContentScript({
         // 但只在 p 来自 DOM 高亮（URL 无 ?p 兜底）时传：URL 已带权威 ?p 时若
         // title 仍滞后于旧视频，互含校验反而可能把正确的 p 误判成别的分P
         pageTitle: pFromDom ? document.title : undefined,
+        pickedTrack,
       };
     };
 
