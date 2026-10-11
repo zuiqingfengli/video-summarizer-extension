@@ -213,6 +213,35 @@ describe('fetchBilibiliTranscript', () => {
     expect(t1.segments[0].text).toBe('P1的话');
   });
 
+  it('单P视频的 conclusion 多条目数组不许取[0]——宁落 NO_CAPTIONS 走 ASR', async () => {
+    const nav = {
+      code: 0,
+      data: {
+        wbi_img: {
+          img_url: 'https://i0.hdslb.com/bfs/wbi/7cd084941338484aae1ad9425b84077c.png',
+          sub_url: 'https://i0.hdslb.com/bfs/wbi/4932caff0ff746eab6f01bf08b70ac45.png',
+        },
+      },
+    };
+    // 单P视频（pages=1），concl.subtitle 却有 2 条 = 合辑分集列表而非分P数组
+    const fetcher = vi.fn(async (url: string) => {
+      if (url.includes('/x/player/v2')) return { ok: true, json: async () => ({ code: 0, data: { subtitle: { subtitles: [] } } }) };
+      if (url.includes('/web-interface/nav')) return { ok: true, json: async () => nav };
+      if (url.includes('/x/player/wbi/v2')) return { ok: true, json: async () => ({ code: 0, data: { subtitle: { subtitles: [] } } }) };
+      if (url.includes('/web-interface/view?')) return { ok: true, json: async () => ({ code: 0, data: { owner: { mid: 1 }, pages: [{ cid: 7 }] } }) };
+      if (url.includes('conclusion/get')) return {
+        ok: true, json: async () => ({
+          code: 0, data: { model_result: { result_type: 2, subtitle: [
+            { part_subtitle: [{ content: '第一集', start_timestamp: 0, end_timestamp: 5 }] },
+            { part_subtitle: [{ content: '第二集', start_timestamp: 0, end_timestamp: 5 }] },
+          ] } },
+        }),
+      };
+      throw new Error(`unexpected url: ${url}`);
+    });
+    await expectErr(fetchBilibiliTranscript('BV1', 7, fetcher as any, 1), 'NO_CAPTIONS');
+  });
+
   it('conclusion 无 AI 字幕字段 → 仍抛 NO_CAPTIONS 走 ASR', async () => {
     const nav = {
       code: 0,

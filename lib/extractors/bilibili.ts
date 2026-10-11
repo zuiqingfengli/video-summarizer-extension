@@ -135,7 +135,9 @@ function pickConclusionPart(subList: any[], cid: number, pages: any[] | undefine
     });
     if (byPart) return byPart;
   }
-  return subList[p - 1] ?? null;
+  // 序数兜底仅在数组与分P一一对应时安全：合集里单P视频（p=1）拿到的数组可能
+  // 是整个合辑的分集列表，盲取 [0] 就是第一集的字幕——宁落 NO_CAPTIONS 走 ASR
+  return pages?.length === subList.length ? (subList[p - 1] ?? null) : null;
 }
 
 export async function fetchBilibiliTranscript(
