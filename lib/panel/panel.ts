@@ -360,6 +360,21 @@ export class SummaryPanel {
         sv.querySelectorAll<HTMLElement>('.vs-chapter').forEach(el => {
           el.addEventListener('click', () => this.seek(Number(el.dataset.ts)));
         });
+        // 调试行点击即复制完整身份链——"内容不对"类 bug 靠它一次定位归属
+        const dbg = sv.querySelector<HTMLElement>('.vs-debug');
+        if (dbg && res.debug) {
+          dbg.style.cursor = 'copy';
+          dbg.title = '点击复制诊断信息（反馈问题请粘贴此行）';
+          dbg.addEventListener('click', () => {
+            void this.copyText([
+              `url: ${location.href}`,
+              `debug: ${res.debug}`,
+              `title: ${res.title ?? ''}`,
+              `tldr: ${res.summary.tldr ?? ''}`,
+              `kp0: ${res.summary.keyPoints?.[0] ?? ''}`,
+            ].join('\n')).then(() => this.showNotice(t('noticeCopiedDiag')));
+          });
+        }
       } else {
         this.state = 'error';
         sv.innerHTML = `<p class="vs-err">${escapeHtml(errText(res))}</p>

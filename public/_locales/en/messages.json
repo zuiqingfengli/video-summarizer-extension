@@ -34,6 +34,7 @@
   "goSettings": { "message": "Set up API Key" },
   "errExport": { "message": "Export failed" },
   "noticeCopiedMd": { "message": "Markdown copied — paste into Obsidian / Notion" },
+  "noticeCopiedDiag": { "message": "Diagnostics copied — paste to report" },
   "noticeShared": { "message": "Share link copied to clipboard" },
   "errShare": { "message": "Share failed" },
   "shareConfirm": { "message": "Publish to a public telegra.ph page (summary text only, no captions)" },

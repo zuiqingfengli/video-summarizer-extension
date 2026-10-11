@@ -34,6 +34,7 @@
   "goSettings": { "message": "前往设置 API Key" },
   "errExport": { "message": "导出失败" },
   "noticeCopiedMd": { "message": "已复制 Markdown，可直接粘贴到 Obsidian / Notion" },
+  "noticeCopiedDiag": { "message": "诊断信息已复制，可粘贴反馈" },
   "noticeShared": { "message": "分享链接已复制到剪贴板" },
   "errShare": { "message": "分享失败" },
   "shareConfirm": { "message": "将发布到 telegra.ph 公开页面（仅总结文本，不含字幕原文）" },
