@@ -123,17 +123,19 @@ export default defineContentScript({
         init = fresh?.videoData?.bvid === videoId ? fresh : null;
       }
       const pages: any[] = init?.videoData?.pages ?? [];
-      // 分P序号默认取 URL ?p。仅当确认是多P视频（pages>1）才信 DOM 分P高亮——
-      // 合集列表的 .video-pod 高亮是"合集序号"而非本分P号，错选会拿错分P字幕；
-      // 且必须落在 pages 范围内，越界（如合集序号）退回 URL 值
+      // 分P序号以 URL ?p 为权威（分P点击一定改 URL）。domP 仅在 URL 没带 ?p
+      // 时兜底——SPA 切分P后 DOM 高亮滞后于 URL，无条件覆盖会把旧分P序号当
+      // 成本分P，cid/字幕/总结整个串到上一集；且必须落在 pages 范围内
       let p = urlP;
-      if (pages.length > 1) {
+      let pFromDom = false;
+      const hasUrlP = new URLSearchParams(location.search).has('p');
+      if (pages.length > 1 && !hasUrlP) {
         const domP = Number(await probePage<any>(
           `(()=>{const cur=document.querySelector('#multi_page .cur-page,#multi_page li.on,#multi_page li.cur');
           if(!cur)return 0;const list=Array.from(document.querySelectorAll('#multi_page li'));
           const i=list.indexOf(cur);return i>=0?i+1:0})()`
         ));
-        if (domP >= 1 && domP <= pages.length) p = domP;
+        if (domP >= 1 && domP <= pages.length) { p = domP; pFromDom = true; }
       }
       const cid = pages[p - 1]?.cid ?? init?.videoData?.cid;
       // 同理：probe/fetch 期间导航漂移则弃——B站轮询销毁面板有 ≤1.5s 滞后
@@ -141,9 +143,10 @@ export default defineContentScript({
       return {
         source: 'bilibili', videoId, cid, p,
         title: init?.videoData?.title ?? document.title,
-        // document.title 是多P页的"分P级"标题（videoData.title 常为整稿标题）——
-        // SW 侧用它校验 pages[p-1] 归属，p/高亮错位时纠正
-        pageTitle: document.title,
+        // document.title 是多P页的"分P级"标题，SW 用它校验 pages[p-1] 归属——
+        // 但只在 p 来自 DOM 高亮（URL 无 ?p 兜底）时传：URL 已带权威 ?p 时若
+        // title 仍滞后于旧视频，互含校验反而可能把正确的 p 误判成别的分P
+        pageTitle: pFromDom ? document.title : undefined,
       };
     };
 
