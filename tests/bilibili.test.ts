@@ -100,6 +100,46 @@ describe('fetchBilibiliTranscript', () => {
     expect(t3.language).toBe('ai-zh');
   });
 
+  it('错轨自救：[0] 内容与标题零命中 → 自动换下一轨', async () => {
+    // 实测场景：B站把别的视频的字幕轨挂进列表（西游记轨挂在狂犬病视频下），
+    // subs[0] 抽签命中错轨 → 标题锚点校验判可疑 → 换 zh-CN 正轨
+    const player = { code: 0, data: { subtitle: { subtitles: [
+      { lan: 'ai-zh', subtitle_url: '//a/xiyou.json' },
+      { lan: 'zh-CN', subtitle_url: '//a/kuangquan.json' },
+    ] } } };
+    const fetcher = vi.fn(async (url: string) => {
+      if (url.includes('/x/player/v2')) return { ok: true, json: async () => player };
+      if (url === 'https://a/xiyou.json') {
+        return { ok: true, json: async () => ({ body: [{ from: 0, to: 1, content: '你就是唐僧，大王回宫了' }] }) };
+      }
+      if (url === 'https://a/kuangquan.json') {
+        return { ok: true, json: async () => ({ body: [{ from: 0, to: 1, content: '狂犬病病毒侵入神经细胞' }] }) };
+      }
+      throw new Error(`unexpected url: ${url}`);
+    });
+    const t = await fetchBilibiliTranscript('BV1', 1, fetcher as any, 1, undefined, '为什么说狂犬病一旦发病');
+    expect(t.language).toBe('zh-CN');
+    expect(t.segments[0].text).toContain('狂犬病');
+    expect(t.suspicious).toBeFalsy();
+  });
+
+  it('全部轨可疑 → 仍返回首条可用轨并打 suspicious 标记（不阻断）', async () => {
+    const player = { code: 0, data: { subtitle: { subtitles: [
+      { lan: 'ai-zh', subtitle_url: '//a/wrong.json' },
+    ] } } };
+    const fetcher = vi.fn(async (url: string) => {
+      if (url.includes('/x/player/v2')) return { ok: true, json: async () => player };
+      if (url === 'https://a/wrong.json') {
+        return { ok: true, json: async () => ({ body: [{ from: 0, to: 1, content: '你就是唐僧，大王回宫了' }] }) };
+      }
+      // wbi/nav/view/conclusion 等兜底探测——让 mock 一律返空
+      return { ok: true, json: async () => ({ code: -1, data: {} }) };
+    });
+    const t = await fetchBilibiliTranscript('BV1', 1, fetcher as any, 1, undefined, '为什么说狂犬病一旦发病');
+    expect(t.language).toBe('ai-zh');
+    expect(t.suspicious).toBe(true);
+  });
+
   it('ai- lan track → trackKind auto', async () => {
     const player = { code: 0, data: { title: 'T', subtitle: { subtitles: [{ lan: 'ai-zh', subtitle_url: '//a/b.json' }] } } };
     const fetcher = vi.fn()

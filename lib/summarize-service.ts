@@ -83,7 +83,9 @@ export const defaultFetchTranscript: Deps['fetchTranscript'] = async (req, setti
   const cid = req.cid ?? await resolveBilibiliCid(req.videoId, req.p ?? 1);
   try {
     // fetchBilibiliTranscript 内部可能因 bvid 校验失败重新解析 cid——resolvedCid 以返回值为准
-    return await fetchBilibiliTranscript(req.videoId, cid, fetch, req.p ?? 1, req.pickedTrack?.languageCode);
+    // expectedTitle=页面标题：v2 不返标题字段时错轨检测仍以页标题为锚
+    return await fetchBilibiliTranscript(
+      req.videoId, cid, fetch, req.p ?? 1, req.pickedTrack?.languageCode, req.title ?? req.pageTitle);
   } catch (e) {
     // 无字幕且配置了 ASR：B站音频流 → Whisper 兼容端点转写兜底（YouTube 音频提取成本高，暂不兜底）
     const noCaps = e instanceof VideoSummaryError && e.code === 'NO_CAPTIONS';
@@ -221,7 +223,7 @@ export async function handleSummarize(req: SummarizeRequest, deps?: Partial<Deps
     // 为空时退回请求携带的页面标题
     // 附带字幕归属视频标题——若与页面标题不符说明拿错视频/分P，一眼可诊断
     const part = transcript.partial ? ` | ⚠仅前${Math.round((transcript.coverageSec ?? 0) / 60)}分钟` : '';
-    const debug = `req cid=${req.cid ?? 'viewAPI'} p=${req.p ?? 1} | vid=${req.videoId} | ${transcript.trackKind}${transcript.via ? `@${transcript.via}` : ''}/${transcript.language ?? '-'} ${transcript.segments.length}段${part} | c${transcript.resolvedCid ?? '-'}「${transcript.title?.slice(0, 18) || '-'}」`;
+    const debug = `req cid=${req.cid ?? 'viewAPI'} p=${req.p ?? 1} | vid=${req.videoId} | ${transcript.trackKind}${transcript.via ? `@${transcript.via}` : ''}/${transcript.language ?? '-'} ${transcript.segments.length}段${part} | c${transcript.resolvedCid ?? '-'}「${transcript.title?.slice(0, 18) || '-'}」${transcript.suspicious ? ' | ⚠字幕与标题零命中·疑错轨' : ''}`;
     return { ok: true, summary, title, debug };
   } catch (e: any) {
     return errorResult(e);
@@ -396,7 +398,7 @@ export async function handleGetTranscript(req: VideoRef, deps?: Partial<Deps>): 
     if (!t.segments.length) throw new VideoSummaryError('NO_CAPTIONS', '字幕内容为空');
     // 溯源行：字幕归属 cid + 服务端标题 + 段数——内容再不对时一眼可辨是
     // 键串了还是数据本身就错
-    const debug = `p${req.p ?? 1} c${t.resolvedCid ?? req.cid ?? '-'}「${(t.title || '').slice(0, 18) || '-'}」${t.segments.length}段 ${t.trackKind}${t.via ? `@${t.via}` : ''}/${t.language ?? '-'}`;
+    const debug = `p${req.p ?? 1} c${t.resolvedCid ?? req.cid ?? '-'}「${(t.title || '').slice(0, 18) || '-'}」${t.segments.length}段 ${t.trackKind}${t.via ? `@${t.via}` : ''}/${t.language ?? '-'}${t.suspicious ? ' ⚠字幕与标题零命中·疑错轨' : ''}`;
     return { ok: true, segments: t.segments, title: t.title || req.title || '', trackKind: t.trackKind, language: t.language, debug };
   } catch (e: any) {
     return errorResult(e);

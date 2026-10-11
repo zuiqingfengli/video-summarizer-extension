@@ -21,6 +21,9 @@ export interface TranscriptResult {
   // 提取层级标记（v2/wbi/concl/asr/timedtext…）——调试行溯源用：标题相同但
   // 内容不对时，via 能直接定位是哪一级兜底取错了语料
   via?: string;
+  // 字幕内容与标题零命中——B站侧轨数据混错（换源残留/AI轨配错）时的可疑标记，
+  // 不阻断使用（标题党视频会误中），但调试行显式告警
+  suspicious?: boolean;
   // ASR 部分转写：中途失败（如配额耗尽）时已识别部分仍可用——上层据此不缓存残缺总结
   partial?: boolean;
   coverageSec?: number; // 覆盖到音频的截止秒数

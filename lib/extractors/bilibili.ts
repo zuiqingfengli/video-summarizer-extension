@@ -145,8 +145,65 @@ function pickConclusionPart(subList: any[], cid: number, pages: any[] | undefine
 const pickSub = (subs: any[], lan?: string) =>
   (lan ? subs.find(s => s?.lan === lan) : undefined) ?? subs[0];
 
+// 标题锚点校验：B站侧偶发把"别的视频"的字幕轨挂进列表（换源残留/AI轨配错），
+// 实测同 cid 三种轨三种内容且抽签命中——功能字过滤后取标题 3-gram 探针，
+// 正文一个都不命中 = 轨内容疑似不属于本视频。
+// 只用于"换轨/告警"决策不阻断使用：标题党/无口播视频会误中，误中代价仅一个标记
+const STOP_CHARS = /[的地得了是在我你他她它们和就都不也很到说要去会着这那每各些个么什怎谁哪几多大小好坏新旧让被把向从于以为且并之其乃则然如若虽因所甚更最但却可能应该这那]/;
+const STOP_WORDS = /为什么|什么|怎么|如何|没有|还是|就是|可以|知道|关于|如果|因为|所以|但是|只是|真的|竟然|居然|到底|这样|那样|现在|之前|以后|时候|原因|方法|应该|可能|已经|虽然|甚至|一下|一些|一直|不能|不会|不要|不用|不是|这种|那种|一个|我们|你们|他们|她们|大家|今天|昨天|明天|感觉|东西|问题|意思|时候/;
+function subsLooksOff(title: string | undefined, segText: string): boolean {
+  const norm = String(title ?? '').replace(/[^\p{L}\p{N}]+/gu, '');
+  if (norm.length < 4 || !segText) return false;
+  const probes = new Set<string>();
+  for (let i = 0; i + 3 <= norm.length; i++) {
+    const w = norm.slice(i, i + 3);
+    if (!STOP_CHARS.test(w) && !STOP_WORDS.test(w)) probes.add(w);
+  }
+  if (!probes.size) return false;
+  for (const p of probes) if (segText.includes(p)) return false;
+  return true;
+}
+
+interface SubPick { sub: any; segments: TranscriptSegment[]; suspicious: boolean }
+
+// 候选轨遍历：显式选轨优先，其后按原序补位（上限 4 条防雪崩式请求）。
+// 内容与标题零命中的轨判可疑跳过；全部可疑仍返回首个可用并打 suspicious 标记
+async function fetchTrackFrom(
+  list: any[], lan: string | undefined, title: string | undefined, fetcher: typeof fetch,
+): Promise<SubPick | null> {
+  const first = pickSub(list, lan);
+  const order = [first, ...list.filter(s => s && s !== first)].filter(Boolean).slice(0, 4);
+  let fallback: SubPick | null = null;
+  let lastErr: VideoSummaryError | null = null;
+  for (const sub of order) {
+    const url = String(sub?.subtitle_url ?? '');
+    if (!url) continue;
+    const res = await fetcher(normalizeSubUrl(url), { credentials: 'include' });
+    if (!res.ok) {
+      lastErr = new VideoSummaryError('FETCH_FAILED', `字幕请求失败 ${res.status}`);
+      continue;
+    }
+    let segments: TranscriptSegment[] = [];
+    try {
+      segments = parseBilibiliSubtitle(await res.json());
+    } catch {
+      lastErr = new VideoSummaryError('FETCH_FAILED', '字幕响应解析失败');
+      continue;
+    }
+    if (!segments.length) continue;
+    if (!subsLooksOff(title, segments.map(s => s.text).join(''))) {
+      return { sub, segments, suspicious: false };
+    }
+    fallback ||= { sub, segments, suspicious: true };
+  }
+  // 全部轨都拉不下来 → 沿用旧语义抛 FETCH_FAILED（不进 NO_CAPTIONS/ASR 兜底）
+  if (!fallback && lastErr) throw lastErr;
+  return fallback;
+}
+
 export async function fetchBilibiliTranscript(
   bvid: string, cid: number, fetcher: typeof fetch = fetch, p = 1, pickedLan?: string,
+  expectedTitle?: string,
 ): Promise<TranscriptResult> {
   // 归属校验：响应必须同时匹配请求的 bvid 与 cid——多P视频所有分P共享同一 bvid，
   // 只验 bvid 拦不住"错分P数据"：player/v2 按 cid 取数，cid 属于别的分P/视频时
@@ -161,71 +218,69 @@ export async function fetchBilibiliTranscript(
       throw new VideoSummaryError('FETCH_FAILED', '分P数据异常，请刷新页面重试');
     }
   }
-  let subs: any[] = Array.isArray(data?.subtitle?.subtitles) ? data.subtitle.subtitles : [];
-  let sub = pickSub(subs, pickedLan);
-  let subUrl = String(sub?.subtitle_url ?? '');
+  // 标题锚点：data.title 常为空（v2 不返标题字段），用页面标题兜底——错轨检测的锚
+  const anchorTitle = String(data?.title ?? expectedTitle ?? '');
   let via = 'v2';
-  if (!subs.length || !subUrl) {
-    // 普通 v2 不返回字幕时，走 WBI 签名的 wbi/v2 兜底（AI 字幕常只在该接口返回）。
-    // WBI 响应同样要做归属校验——签名参数按 cid 取数，错 cid 返回错视频数据
+  let picked = await fetchTrackFrom(
+    Array.isArray(data?.subtitle?.subtitles) ? data.subtitle.subtitles : [],
+    pickedLan, anchorTitle, fetcher);
+  // v2 无轨或全可疑 → wbi 兜底：错轨在 wbi 侧常是不同的轨/版本，值得再碰一轮。
+  // WBI 响应同样要做归属校验——签名参数按 cid 取数，错 cid 返回错视频数据
+  if (!picked || picked.suspicious) {
     const wbiData = await fetchWbiPlayerData(bvid, cid, fetcher);
     if (wbiData && wrongOwner(wbiData)) {
       throw new VideoSummaryError('FETCH_FAILED', '分P数据异常，请刷新页面重试');
     }
     const wbiSubs: any[] = Array.isArray(wbiData?.subtitle?.subtitles) ? wbiData.subtitle.subtitles : [];
-    const wbiSub = pickSub(wbiSubs, pickedLan);
-    const wbiSubUrl = String(wbiSub?.subtitle_url ?? '');
-    if (!wbiSubs.length || !wbiSubUrl) {
-      // 官方 AI 产物兜底：conclusion 接口可能带 B站官方 ASR 字幕（subtitle[].part_subtitle
-      // 含逐段时间戳）——命中直接当字幕用，免音频下载/免 ASR key/免配额。
-      // up_mid 从 view API 取（已缓存，canonicalize 时查过同一 bvid）
-      const view = await fetchViewData(bvid, fetcher).catch(() => null);
-      const upMid = Number(view?.owner?.mid) || undefined;
-      const concl = await fetchWbiConclusion(bvid, cid, upMid, fetcher);
-      const subList: any[] = Array.isArray(concl?.subtitle) ? concl.subtitle : [];
-      // 多P整稿的 subtitle[] 按分P组织——固定 [0] 会把 P1 字幕用到任意分P：
-      // data.title 是整稿标题（跨分P一致），面板标题仍对但内容整段串到 P1。
-      // 按 cid → 分P名 → 分P序数定位当前条目；定位不到宁可 NO_CAPTIONS 走 ASR
-      const aiEntry = pickConclusionPart(subList, cid, view?.pages, p);
-      const aiParts: any[] = Array.isArray(aiEntry?.part_subtitle) ? aiEntry.part_subtitle : [];
-      const aiSegments = aiParts
-        .map((s: any) => ({
-          start: Number(s?.start_timestamp) || 0,
-          duration: Math.max(0, (Number(s?.end_timestamp) || 0) - (Number(s?.start_timestamp) || 0)),
-          text: String(s?.content ?? '').trim(),
-        }))
-        .filter((s: TranscriptSegment) => s.text);
-      if (aiSegments.length) {
+    const wbiPicked = await fetchTrackFrom(wbiSubs, pickedLan, anchorTitle, fetcher);
+    if (wbiPicked && (!wbiPicked.suspicious || !picked)) {
+      picked = wbiPicked;
+      data = wbiData;
+      via = 'wbi';
+    }
+  }
+  if (!picked || picked.suspicious) {
+    // 官方 AI 产物兜底：conclusion 接口可能带 B站官方 ASR 字幕（subtitle[].part_subtitle
+    // 含逐段时间戳）。用户轨全可疑时仍值得碰——与轨列表是不同资产。
+    // up_mid 从 view API 取（已缓存，canonicalize 时查过同一 bvid）
+    const view = await fetchViewData(bvid, fetcher).catch(() => null);
+    const upMid = Number(view?.owner?.mid) || undefined;
+    const concl = await fetchWbiConclusion(bvid, cid, upMid, fetcher);
+    const subList: any[] = Array.isArray(concl?.subtitle) ? concl.subtitle : [];
+    // 多P整稿的 subtitle[] 按分P组织——固定 [0] 会把 P1 字幕用到任意分P：
+    // data.title 是整稿标题（跨分P一致），面板标题仍对但内容整段串到 P1。
+    // 按 cid → 分P名 → 分P序数定位当前条目；定位不到宁可 NO_CAPTIONS 走 ASR
+    const aiEntry = pickConclusionPart(subList, cid, view?.pages, p);
+    const aiParts: any[] = Array.isArray(aiEntry?.part_subtitle) ? aiEntry.part_subtitle : [];
+    const aiSegments = aiParts
+      .map((s: any) => ({
+        start: Number(s?.start_timestamp) || 0,
+        duration: Math.max(0, (Number(s?.end_timestamp) || 0) - (Number(s?.start_timestamp) || 0)),
+        text: String(s?.content ?? '').trim(),
+      }))
+      .filter((s: TranscriptSegment) => s.text);
+    if (aiSegments.length) {
+      const conclOff = subsLooksOff(anchorTitle, aiSegments.map(s => s.text).join(''));
+      // concl 干净 → 用它自救；concl 也可疑且手里没有可疑用户轨 → 仍返回但打标记
+      if (!conclOff || !picked) {
         return {
           videoId: bvid, title: data?.title ?? '',
-          trackKind: 'auto', language: 'zh', segments: aiSegments, resolvedCid: cid, via: 'concl',
+          trackKind: 'auto', language: 'zh', segments: aiSegments, resolvedCid: cid,
+          via: 'concl', suspicious: conclOff || undefined,
         };
       }
-      throw new VideoSummaryError('NO_CAPTIONS', '该视频暂无字幕，暂不支持');
     }
-    data = wbiData;
-    subs = wbiSubs;
-    sub = wbiSub;
-    subUrl = wbiSubUrl;
-    via = 'wbi';
+    if (!picked) throw new VideoSummaryError('NO_CAPTIONS', '该视频暂无字幕，暂不支持');
   }
-  const subRes = await fetcher(normalizeSubUrl(subUrl), { credentials: 'include' });
-  if (!subRes.ok) throw new VideoSummaryError('FETCH_FAILED', `字幕请求失败 ${subRes.status}`);
-  let subJson: any;
-  try {
-    subJson = await subRes.json();
-  } catch {
-    throw new VideoSummaryError('FETCH_FAILED', '字幕响应解析失败');
-  }
-  const segments = parseBilibiliSubtitle(subJson);
-  if (!segments.length) throw new VideoSummaryError('NO_CAPTIONS', '字幕内容为空');
+  if (!picked) throw new VideoSummaryError('NO_CAPTIONS', '该视频暂无字幕，暂不支持');
   return {
     videoId: bvid,
     title: data?.title ?? '',
-    trackKind: String(sub.lan).startsWith('ai-') ? 'auto' : 'uploaded',
-    language: sub.lan,
+    trackKind: String(picked.sub?.lan ?? '').startsWith('ai-') ? 'auto' : 'uploaded',
+    language: picked.sub?.lan,
     via,
-    segments,
+    suspicious: picked.suspicious || undefined,
+    segments: picked.segments,
     resolvedCid: cid, // 可能是 bvid 校验后重新解析的值——下游必须用此 cid 而非入参
   };
 }
