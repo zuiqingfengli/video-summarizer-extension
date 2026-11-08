@@ -10,6 +10,7 @@ import { md5 } from './extractors/bilibili-wbi';
 import { transcribeBilibiliAudio } from './asr/bilibili';
 import { summarizeTranscript } from './summarize';
 import { formatSegments } from './summarize/transcript';
+import { fingerprintTranscript } from './content-hash';
 import { buildQaPrompt, selectQaContext } from './summarize/qa-prompt';
 import { searchWeb, buildSearchQuery, type SearchHit } from './web-search';
 import { generateMindmap } from './summarize/mindmap';
@@ -137,6 +138,19 @@ const CACHE_SV = 5;
 const cacheTrusted = (hit: CacheMeta | null, source: string) =>
   !!hit?._vid && (source !== 'bilibili' || hit._sv === CACHE_SV);
 
+// 内容自校验：缓存条目带 _th（生成时字幕的指纹）时，若 transcript store 里当前字幕
+// 已是另一份内容（换源/改字幕、或换了同语言不同轨），说明旧总结不属于这份内容——
+// 作废重生成。store 无该视频字幕（被淘汰/SW 重启后未回填）时无法判定，按可信处理，
+// 保持既有"命中缓存不回源"的快速路径（旧缓存无 _th 同样放行，向后兼容）。
+async function cacheContentMatches(hit: CacheMeta | null, req: SummarizeRequest, storage: KVStore): Promise<boolean> {
+  if (!hit?._th) return true;
+  const t = await loadTranscript(
+    transcriptKey(req.source, req.videoId, req.cid, req.p, trackMark(req.pickedTrack)),
+    storage, { videoId: req.videoId, cid: req.cid });
+  if (!t?.segments?.length) return true;
+  return fingerprintTranscript(t.segments) === hit._th;
+}
+
 // —— 缓存身份盐 ——
 // 同视频在不同「显式选轨 / 自定义 prompt」下产物不同：不并入键就会互相串命中
 // （切了字幕轨仍命中旧轨的总结、改了 prompt 仍命中旧要求的总结）。
@@ -195,9 +209,15 @@ export async function handleSummarize(req: SummarizeRequest, deps?: Partial<Deps
     });
     if (!req.regenerate) {
       const hit = await getCached<Summary & CacheMeta>(key, d.storage);
-      // 无 _vid/_sv 元数据的旧缓存可能由脏构建写入串P内容，删除后按 miss 重新生成
-      if (hit && !cacheTrusted(hit, req.source)) await d.storage.remove(key).catch(() => {});
-      else if (hit) return { ok: true, summary: hit, title: req.title ?? hit._title, debug: `cache:${key}`, fromCache: true };
+      // 无 _vid/_sv 元数据的旧缓存可能由脏构建写入串P内容，删除后按 miss 重新生成；
+      // 内容指纹不符（同视频换源/改字幕，store 里已是另一份字幕）同样作废重生成
+      if (hit && !cacheTrusted(hit, req.source)) {
+        await d.storage.remove(key).catch(() => {});
+      } else if (hit && (await cacheContentMatches(hit, req, d.storage))) {
+        return { ok: true, summary: hit, title: req.title ?? hit._title, debug: `cache:${key}`, fromCache: true };
+      } else if (hit) {
+        await d.storage.remove(key).catch(() => {});
+      }
     }
     const provider = await d.resolveProvider(settings);
     // 实际 provider 可能 ≠ hint 推导（auto 模式 BYOK 当机→Nano 兜底）——写入键锚定
@@ -210,7 +230,7 @@ export async function handleSummarize(req: SummarizeRequest, deps?: Partial<Deps
     });
     if (!req.regenerate && writeKey !== key) {
       const alt = await getCached<Summary & CacheMeta>(writeKey, d.storage);
-      if (alt && cacheTrusted(alt, req.source)) {
+      if (alt && cacheTrusted(alt, req.source) && (await cacheContentMatches(alt, req, d.storage))) {
         return { ok: true, summary: alt, title: req.title ?? alt._title, debug: `cache:${writeKey}`, fromCache: true };
       }
     }
@@ -237,6 +257,7 @@ export async function handleSummarize(req: SummarizeRequest, deps?: Partial<Deps
       await setCached(writeKey, {
         ...summary, _title: title, _source: req.source, _vid: vid,
         _url: videoUrl(req.source, req.videoId, req.p), _sv: CACHE_SV,
+        _th: fingerprintTranscript(transcript.segments),
       }, d.storage)
         .then(() => recordHistoryEntry({
           key: writeKey, kind: 'sum', title: title ?? vid, source: req.source, vid,

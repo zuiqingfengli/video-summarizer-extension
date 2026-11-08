@@ -34,7 +34,7 @@ export interface Chapter { ts: number; title: string; summary: string }
 export interface Summary { verdict?: string; tldr: string; keyPoints: string[]; chapters: Chapter[]; rawText?: string }
 // 缓存条目顺带写入的展示元数据：历史页不再解析键取标题/URL（键里也没有 title）
 // _sv = 缓存模式版本：B站曾因串P/脏cid写错过内容，修复前条目无 _sv，命中即弃
-export interface CacheMeta { _title?: string; _source?: string; _vid?: string; _url?: string; _cachedAt?: number; _sv?: number }
+export interface CacheMeta { _title?: string; _source?: string; _vid?: string; _url?: string; _cachedAt?: number; _sv?: number; _th?: string }
 // 思维导图节点：跨边界数据契约（SW→面板）。深度≤3、总节点≤30 由 parseMindmapJson 保证
 export interface MindmapNode { title: string; children?: MindmapNode[] }
 export interface Prompt { system: string; user: string }
