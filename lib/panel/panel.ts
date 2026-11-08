@@ -1,6 +1,7 @@
 import { browser } from 'wxt/browser';
 import { renderMindmapHtml, renderSummaryHtml, escapeHtml } from './render';
 import { errText, t } from '../i18n';
+import { plainizeMarkdown } from '../text-format';
 import type { AskResponse, ExportResponse, MindmapResponse, QaHistoryResponse, ShareResponse, SummarizeResponse, TranscriptViewResponse } from '../summarize-service';
 import type { CaptionTrack } from '../extractors/youtube';
 import type { ProgressInfo, VideoRef } from '../types';
@@ -694,7 +695,7 @@ export class SummaryPanel {
       if (!a) return;
       if (res?.ok) {
         a.classList.remove('vs-err');
-        a.textContent = res.answer; // P2 纯文本展示（pre-wrap），不引 markdown 库
+        a.textContent = plainizeMarkdown(res.answer); // P2 纯文本展示（pre-wrap），不引 markdown 库
         item.querySelector('.vs-qa-src')?.remove();
         if (res.sources?.length) qaSources(item, res.sources);
       } else {

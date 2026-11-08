@@ -308,7 +308,7 @@ export async function handleAsk(req: AskRequest, deps?: Partial<Deps>): Promise<
     // 多轮上下文：最近几轮问答注入 prompt——「为什么」「展开说说」类追问才有前情
     const history = await recentQa(d.storage, qaKey);
     const provider = await d.resolveProvider(settings);
-    const answer = await provider.complete(buildQaPrompt(context, req.question, settings.summaryLanguage, { sources, history }));
+    const answer = await provider.complete(buildQaPrompt(context, req.question, settings.summaryLanguage, { sources, history, title: req.title }));
     // QA 历史持久化（仅成功回答）：面板重开可回放——竞品拿来当卖点，成本一行
     // 必须 await：sendResponse 后 SW 可能被挂起，游离 promise 里的写入会丢
     await appendQaHistory(d.storage, qaKey, req.question.trim(), answer, sources);

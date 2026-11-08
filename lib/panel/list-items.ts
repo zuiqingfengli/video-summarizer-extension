@@ -1,4 +1,5 @@
 import { t } from '../i18n';
+import { plainizeMarkdown } from '../text-format';
 import { fmtTs } from '../summarize/transcript';
 import type { TranscriptSegment } from '../types';
 import type { SearchHit } from '../web-search';
@@ -30,7 +31,7 @@ export function qaItem(q: string, a: string, sources?: SearchHit[]): HTMLDivElem
   qp.textContent = q;
   const ap = document.createElement('p');
   ap.className = 'vs-qa-a';
-  ap.textContent = a;
+  ap.textContent = plainizeMarkdown(a);
   item.append(qp, ap);
   if (sources?.length) qaSources(item, sources);
   return item;
