@@ -211,6 +211,16 @@ describe('fetchYoutubeCaptions cascade', () => {
     expect(r.segments).toEqual([]);
   });
 
+  it('探针优先：pageHtml 为空且探针给到 key 时不抓整页 DOM', async () => {
+    const fetchPageHtml = vi.fn(async () => { throw new Error('should not fetch full page'); });
+    const probeValue = vi.fn(async (name: string) =>
+      name === 'ytcfgApiKey' ? KEY : name === 'ytcfgClientVersion' ? '2.20240101' : null);
+    const f = vi.fn(async (u: any) => (String(u).includes('timedtext') ? res(true, '') : res(false, '', 404)));
+    const r = await fetchYoutubeCaptions('V', pr(), 'en', deps({ fetch: f as any, pageHtml: '', fetchPageHtml, probeValue }));
+    expect(fetchPageHtml).not.toHaveBeenCalled();
+    expect(r.capFetchError).toContain('gt:no-params/key:probe');
+  });
+
   it('自定义客户端清单生效，lastGood 客户端优先尝试', async () => {
     const clients = [
       { tag: 'x1', name: 'ANDROID', ver: '1.1', id: '3', extra: {} },

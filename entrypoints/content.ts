@@ -112,7 +112,8 @@ export default defineContentScript({
         ]);
         const { segments, track, capFetchError, route } = await fetchYoutubeCaptions(videoId, pr, lang, {
           fetch,
-          pageHtml: document.documentElement.innerHTML,
+          // 不再序列化整页 DOM（主线程尖峰来源）：交给探针/按需网络抓取
+          pageHtml: '',
           fetchPageHtml: async () =>
             htmlCache ||= await fetch(location.href).then(r => r.text()).catch(() => ''),
           probeValue: name => probePage(name),

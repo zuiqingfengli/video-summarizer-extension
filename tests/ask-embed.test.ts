@@ -67,11 +67,11 @@ describe('handleAsk + embedding 检索', () => {
       canonicalize: async (r: any) => r,
       embed,
     };
-    await handleAsk({ source: 'youtube', videoId: 'v1', question: '量子纠缠' }, d); // [分块..., 问题]
+    await handleAsk({ source: 'youtube', videoId: 'v1', question: '量子纠缠' }, d); // [问题 + 2 块] 批量一次
     const firstCount = calls.length;
-    expect(firstCount).toBe(2); // 1 次分块 + 1 次问题
+    expect(firstCount).toBe(1); // 问题+两块一次批量请求
     calls.length = 0;
-    await handleAsk({ source: 'youtube', videoId: 'v1', question: '量子纠缠' }, d); // 仅问题
+    await handleAsk({ source: 'youtube', videoId: 'v1', question: '量子纠缠' }, d); // 全命中缓存，仅问题
     expect(calls).toEqual([1]);
   });
 
@@ -92,6 +92,30 @@ describe('handleAsk + embedding 检索', () => {
     const r = await handleAsk({ source: 'youtube', videoId: 'v1', question: '量子纠缠' }, d);
     expect(r.ok).toBe(true);
     expect(seen!.user).toContain('量子纠缠');
+  });
+
+  it('两阶段：长视频只向量化 BM25 命中的候选块，而非全部', async () => {
+    const segs = Array.from({ length: 60 }, (_, i) => ({
+      start: i * 60, duration: 60,
+      text: i === 37 ? '这里讨论量子纠缠的基本原理' : '无关内容'.repeat(300),
+    }));
+    const tr: TranscriptResult = { videoId: 'v1', title: 'T', trackKind: 'auto', segments: segs };
+    const calls: number[] = [];
+    const embed = vi.fn(async (texts: string[]) => {
+      calls.push(texts.length);
+      return texts.map(t => (t.includes('量子') ? [1, 0] : [0, 1]));
+    });
+    const d: any = {
+      fetchTranscript: async () => tr,
+      getSettings: async () => baseSettings(),
+      resolveProvider: async () => qaProvider(),
+      storage: fakeStorage(),
+      canonicalize: async (r: any) => r,
+      embed,
+    };
+    const r = await handleAsk({ source: 'youtube', videoId: 'v1', question: '量子纠缠是什么？' }, d);
+    expect(r.ok).toBe(true);
+    expect(calls).toEqual([2]); // 问题 + 唯一命中块；60 块未全量向量化
   });
 
   it('embed 关闭时不调用向量化（走 BM25）', async () => {

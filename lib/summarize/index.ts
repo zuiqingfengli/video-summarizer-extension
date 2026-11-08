@@ -1,10 +1,16 @@
 import type { LLMProvider, ProgressReporter, Prompt, Summary, TranscriptResult, TranscriptSegment } from '../types';
 import { VideoSummaryError } from '../types';
-import { CHUNK_MAX, SINGLE_CALL_MAX, chunkSegments, formatSegments } from './transcript';
+import { CHUNK_MAX, SINGLE_CALL_MAX, chunkSegments, estimateCtxTokens, formatSegments } from './transcript';
 import { buildFinalPrompt, buildNotesPrompt, buildReducePrompt, buildRepairPrompt } from './prompt';
 import { parseSummaryJson, snapChapters } from './parse';
 
-interface Limits { singleCallMax: number; chunkMax: number }
+interface Limits {
+  singleCallMax: number;
+  chunkMax: number;
+  // 可选：单次调用的 token 预算。给出时即使字符数未超 singleCallMax，
+  // 预估 token 超预算也直接走分段——避免先发一次注定撞上下文的超大请求。
+  singleCallMaxTokens?: number;
+}
 const DEFAULT_LIMITS: Limits = { singleCallMax: SINGLE_CALL_MAX, chunkMax: CHUNK_MAX };
 
 export interface SummarizeOpts {
@@ -18,7 +24,7 @@ export async function summarizeTranscript(
   limits: Partial<Limits> = {}, opts: SummarizeOpts = {},
 ): Promise<Summary> {
   if (!t.segments.length) throw new VideoSummaryError('NO_CAPTIONS', '字幕内容为空');
-  const { singleCallMax, chunkMax } = { ...DEFAULT_LIMITS, ...limits };
+  const { singleCallMax, chunkMax, singleCallMaxTokens } = { ...DEFAULT_LIMITS, ...limits };
   // 最终一次调用：有流式实现且上层要了 delta 就走 stream，否则 complete。
   // 流式是感知增强而非必需——端点不支持/中途断流时静默回退 complete 保住结果
   const runFinal = async (prompt: Prompt): Promise<string> => {
@@ -35,7 +41,8 @@ export async function summarizeTranscript(
     callAndParse(provider, runFinal, prompt, segs, lang);
 
   const full = formatSegments(t.segments);
-  if (full.length <= singleCallMax) {
+  const withinTokenBudget = !singleCallMaxTokens || estimateCtxTokens(full) <= singleCallMaxTokens;
+  if (full.length <= singleCallMax && withinTokenBudget) {
     opts.onProgress?.({ stage: 'reduce' });
     try {
       return await final(buildFinalPrompt(full, lang, opts.customPrompt), t.segments);

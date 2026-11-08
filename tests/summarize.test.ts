@@ -130,6 +130,29 @@ describe('summarizeTranscript', () => {
     expect(s.rawText).toBe('{}');
   });
 
+  it('token 预算不足时即使字符数未超也直接分段（不发注定溢出的全量请求）', async () => {
+    const tr: TranscriptResult = {
+      videoId: 'v', title: 't', trackKind: 'auto',
+      segments: Array.from({ length: 3000 }, (_, i) => ({ start: i, duration: 1, text: '中文内容测试字幕' })),
+    };
+    const p = provider((u: string) => {
+      const m = u.match(/第 (\d+)\/(\d+) 段字幕/);
+      return m ? `NOTE(${m[1]})` : okJson;
+    });
+    const s = await summarizeTranscript(p, tr, 'zh', { singleCallMax: 80_000, chunkMax: 24_000, singleCallMaxTokens: 1_000 });
+    expect(s.tldr).toBe('T');
+    const users = callUsers(p);
+    expect(users.some((u: string) => u.includes('完整字幕'))).toBe(false); // 未走全量单调用
+    expect((p.complete as any).mock.calls.length).toBeGreaterThan(1);
+  });
+
+  it('token 预算充足时短字幕仍单次调用', async () => {
+    const p = provider(() => okJson);
+    const s = await summarizeTranscript(p, t(5), 'zh', { singleCallMaxTokens: 100_000 });
+    expect(s.tldr).toBe('T');
+    expect(p.complete).toHaveBeenCalledTimes(1);
+  });
+
   it('throws NO_CAPTIONS on empty segments', async () => {
     const p = provider(() => okJson);
     const empty: TranscriptResult = { videoId: 'v', title: 't', trackKind: 'auto', segments: [] };

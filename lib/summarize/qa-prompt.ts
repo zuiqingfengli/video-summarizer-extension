@@ -7,7 +7,7 @@ function hostOf(url: string): string {
 
 // 检索分词：拉丁/数字成词；中日韩取「单字 + 相邻双字」——双字提升专名/短语
 // 权重，单字保召回；去重作为检索词集。
-function queryTerms(text: string): string[] {
+export function queryTerms(text: string): string[] {
   const lower = text.toLowerCase();
   const terms: string[] = [];
   for (const w of lower.match(/[a-z0-9]+/g) ?? []) terms.push(w);
@@ -35,7 +35,7 @@ function countOccurrences(hay: string, needle: string): number {
 
 // 逐行 BM25：idf 自动压低高频常用字权重，避免旧实现「任一常用字命中即全选」；
 // tf 饱和 + 行长归一化，防止长句仅靠字数喧宾夺主。
-function bm25Scores(lines: string[], terms: string[]): number[] {
+export function bm25Scores(lines: string[], terms: string[]): number[] {
   const n = lines.length;
   const lower = lines.map(l => l.toLowerCase());
   const lens = lower.map(l => l.length);

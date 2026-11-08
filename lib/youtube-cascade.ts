@@ -15,7 +15,7 @@ export type YoutubeRoute = 'tt' | 'gt' | 'pot' | 'pot-captured' | 'droid' | 'ios
 // 所有 DOM/页面能力经 deps 注入，失败细节汇总进 capFetchError 便于真机定位
 export interface YoutubeCascadeDeps {
   fetch: typeof fetch;
-  pageHtml: string;                       // document.documentElement.innerHTML
+  pageHtml?: string;                      // 可选：调用方若已有页面 HTML 可直接给（找不到再网络抓）
   fetchPageHtml: () => Promise<string>;   // fetch(location.href).text()，懒加载
   probeValue: (name: ProbeName) => Promise<any>;
   timedtextUrls: () => string[];          // 资源计时里的 timedtext URL
@@ -61,23 +61,25 @@ export async function fetchYoutubeCaptions(
     } catch (e: any) { capFetchError += ` | ${tag}:${String(e?.message ?? e).slice(0, 60)}`; }
   };
 
-  // INNERTUBE_API_KEY/CLIENT_VERSION 三源：live DOM ytcfg.set → 抓取页 HTML → window.ytcfg
+  // INNERTUBE_API_KEY/CLIENT_VERSION 取值顺序：①页面世界探针（window.ytcfg，零序列化最便宜）
+  // → ②调用方已给的 DOM HTML（如有）→ ③最后才网络抓整页。这样常态下无需序列化整页 DOM。
   const cfgRe = (name: string, html: string) =>
     html.match(new RegExp(`"${name}":"([^"]+)"`))?.[1];
   let cfgSrc = '';
-  let htmlCache = '';
-  let apiKey = cfgRe('INNERTUBE_API_KEY', deps.pageHtml);
-  let clientVer = cfgRe('INNERTUBE_CLIENT_VERSION', deps.pageHtml);
+  let apiKey: string | undefined = (await probeValue('ytcfgApiKey')) ?? undefined;
+  let clientVer: string | undefined = (await probeValue('ytcfgClientVersion')) ?? undefined;
+  if (apiKey) cfgSrc = 'probe';
+  if (!apiKey && deps.pageHtml) {
+    apiKey = cfgRe('INNERTUBE_API_KEY', deps.pageHtml);
+    clientVer ||= cfgRe('INNERTUBE_CLIENT_VERSION', deps.pageHtml);
+    if (apiKey) cfgSrc = 'dom';
+  }
   if (!apiKey) {
-    htmlCache = await deps.fetchPageHtml();
-    apiKey = cfgRe('INNERTUBE_API_KEY', htmlCache);
-    clientVer ||= cfgRe('INNERTUBE_CLIENT_VERSION', htmlCache);
-    cfgSrc = 'fetch';
-  } else cfgSrc = 'dom';
-  apiKey ??= await probeValue('ytcfgApiKey') ?? undefined;
-  if (apiKey && cfgSrc === 'fetch') cfgSrc = 'probe';
-  clientVer ??= await probeValue('ytcfgClientVersion') ?? undefined;
-  if (!apiKey) cfgSrc = 'none';
+    const html = await deps.fetchPageHtml();
+    apiKey = cfgRe('INNERTUBE_API_KEY', html);
+    clientVer ||= cfgRe('INNERTUBE_CLIENT_VERSION', html);
+    cfgSrc = apiKey ? 'fetch' : 'none';
+  }
 
   // ① timedtext
   if (track) await tryJson3(track.baseUrl, 'tt');

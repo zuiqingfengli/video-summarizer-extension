@@ -11,7 +11,7 @@ import { transcribeBilibiliAudio } from './asr/bilibili';
 import { summarizeTranscript } from './summarize';
 import { formatSegments } from './summarize/transcript';
 import { fingerprintTranscript } from './content-hash';
-import { buildQaPrompt, selectQaContext } from './summarize/qa-prompt';
+import { buildQaPrompt, selectQaContext, queryTerms, bm25Scores } from './summarize/qa-prompt';
 import { searchWebDetailed, buildSearchQuery, type SearchHit } from './web-search';
 import { generateMindmap } from './summarize/mindmap';
 import { buildMarkdown, buildSrt, exportFilename } from './export';
@@ -47,13 +47,26 @@ export interface Deps {
   embed?: (texts: string[], settings: Settings) => Promise<number[][]>;
 }
 
-// 默认向量化实现：端点/模型取设置，ApiKey 留空则复用 ASR 的 Key（同一 SiliconFlow 账户）
+// 默认向量化实现：端点/模型取设置，ApiKey 留空则复用 ASR 的 Key（同一账户）
 const defaultEmbed: NonNullable<Deps['embed']> = (texts, s) =>
   embedTextsBatched(texts, {
     endpoint: s.embedEndpoint,
     apiKey: s.embedApiKey || s.asrApiKey,
     model: s.embedModel || 'BAAI/bge-m3',
   });
+
+// 模型上下文 token 预算（用于路由：超预算直接分段，避免先发一次注定溢出的全量请求）。
+// Nano 走浏览器内置 API、上下文机制不同，返回 null 表示不参与 token 路由（沿用字符+溢出兜底）。
+function contextTokenBudget(providerId: string, model: string): number | null {
+  if (providerId === 'nano') return null;
+  const m = String(model || '').toLowerCase();
+  if (m.includes('deepseek')) return 65_536;
+  if (m.includes('gpt-4') || m.includes('gpt-5') || m.includes('o1') || m.includes('o3')) return 128_000;
+  if (m.includes('claude')) return 200_000;
+  if (m.includes('gemini')) return 1_000_000;
+  if (m.includes('qwen') || m.includes('glm') || m.includes('moonshot') || m.includes('kimi')) return 131_072;
+  return 65_536;
+}
 
 // B站身份规范化：req.cid/p 来自页面侧可能脏（SPA 残留/合集分P高亮错位）——
 // 先按 view API 权威值（含分P标题校验）重写，再派生缓存键/QA键/音频流 cid，
@@ -252,7 +265,9 @@ export async function handleSummarize(req: SummarizeRequest, deps?: Partial<Deps
     progress?.({ stage: 'transcript' });
     const transcript = await d.fetchTranscript(req, settings, progress, d.fetchAudio);
     recordFetchHealth(d.storage, req, transcript);
-    const summary = await summarizeTranscript(provider, transcript, settings.summaryLanguage, {}, {
+    const tokenBudget = contextTokenBudget(provider.id, writeId.model);
+    const summary = await summarizeTranscript(provider, transcript, settings.summaryLanguage,
+      tokenBudget ? { singleCallMaxTokens: Math.floor(tokenBudget * 0.9) } : {}, {
       customPrompt: settings.customPrompt,
       onProgress: progress,
       onDelta: progress ? delta => progress({ stage: 'stream', delta }) : undefined,
@@ -386,8 +401,10 @@ export async function handleAsk(req: AskRequest, deps?: Partial<Deps>): Promise<
   }
 }
 
-// 向量检索上下文：块向量按「转写指纹 + 模型」缓存（已申请 unlimitedStorage，无 10MB 配额压力），
-// 每次问答只需向量化「问题」一次；分块向量命中缓存则不重复请求。
+// 向量检索上下文：两阶段——先用 BM25 对「整块」打分挑 top-K 候选，再只对候选块向量化
+// （长视频从「首问全量 200 块 ≈ 13 次请求」降到「≈ K/16 次」）。块向量按「转写指纹+模型」
+// 以 块下标→向量 的稀疏映射缓存（已申请 unlimitedStorage），跨问题只补新命中的候选块。
+const EMBED_SHORTLIST = 40;
 async function buildEmbeddingQaContext(
   segments: TranscriptSegment[], question: string, settings: Settings, d: Deps,
 ): Promise<string> {
@@ -396,25 +413,60 @@ async function buildEmbeddingQaContext(
   const embed = d.embed ?? defaultEmbed;
   const model = settings.embedModel || 'BAAI/bge-m3';
   const cacheKey = `qemb:${model}:${fingerprintTranscript(segments)}`;
-  let chunkVecs: number[][] | undefined;
+  const marker = TRUNCATED_MARK[settings.summaryLanguage];
+
+  // 阶段一：BM25（块级）预筛 top-K。问题无可分词/全 0 命中时退化为前 K 块（保召回）
+  const terms = queryTerms(question);
+  const K = Math.min(chunks.length, EMBED_SHORTLIST);
+  let shortlist: number[];
+  if (chunks.length <= K) {
+    shortlist = chunks.map((_, i) => i);
+  } else {
+    const scores = bm25Scores(chunks.map(c => c.text), terms);
+    shortlist = scores
+      .map((s, i) => ({ s, i }))
+      .filter(x => x.s > 0)
+      .sort((a, b) => b.s - a.s || a.i - b.i)
+      .slice(0, K)
+      .map(x => x.i)
+      .sort((a, b) => a - b);
+    if (!shortlist.length) shortlist = chunks.map((_, i) => i).slice(0, K);
+  }
+
+  // 读稀疏向量缓存（兼容旧的 vectors:number[][] 全量形态）
+  const cached: Record<number, number[]> = {};
   try {
     const rec = (await d.storage.get(cacheKey))?.[cacheKey] as
-      { vectors?: number[][]; n?: number; model?: string } | undefined;
-    if (rec && rec.model === model && rec.n === chunks.length && Array.isArray(rec.vectors)) {
-      chunkVecs = rec.vectors;
+      { vectors?: number[][]; vecs?: Record<string, number[]>; n?: number; model?: string } | undefined;
+    if (rec && rec.model === model && rec.n === chunks.length) {
+      if (Array.isArray(rec.vectors)) {
+        rec.vectors.forEach((v, i) => { if (Array.isArray(v) && v.length) cached[i] = v; });
+      } else if (rec.vecs && typeof rec.vecs === 'object') {
+        for (const [k, v] of Object.entries(rec.vecs)) if (Array.isArray(v) && v.length) cached[Number(k)] = v;
+      }
     }
   } catch { /* 缓存读取失败忽略，重算即可 */ }
-  if (!chunkVecs) {
-    chunkVecs = await embed(chunks.map(c => c.text), settings);
-    if (chunkVecs.length !== chunks.length) throw new Error('embedding 分块数量不匹配');
+
+  const missing = shortlist.filter(i => !cached[i]);
+  // 问题 + 缺失候选块一次性批量向量化（一次请求搞定，不再「块一次、问题一次」）
+  const vecs = await embed([question, ...missing.map(i => chunks[i].text)], settings);
+  if (!Array.isArray(vecs) || vecs.length !== missing.length + 1) throw new Error('embedding 数量不匹配');
+  const queryVec = vecs[0];
+  missing.forEach((i, k) => { cached[i] = vecs[k + 1]; });
+  if (missing.length) {
     // 缓存失败不影响本次检索（safeSet 内部吞配额错）
-    await safeSet(d.storage, { [cacheKey]: { vectors: chunkVecs, n: chunks.length, model, _cachedAt: Date.now() } });
+    await safeSet(d.storage, { [cacheKey]: { vecs: cached, n: chunks.length, model, _cachedAt: Date.now() } });
   }
-  const [queryVec] = await embed([question], settings);
   if (!Array.isArray(queryVec)) throw new Error('embedding 问题向量为空');
-  return selectContextByEmbedding({
-    chunks, queryVec, chunkVecs, maxChars: QA_CONTEXT_MAX, marker: TRUNCATED_MARK[settings.summaryLanguage],
+
+  const selChunks = shortlist.map(i => chunks[i]);
+  const selVecs = shortlist.map(i => cached[i]);
+  let out = selectContextByEmbedding({
+    chunks: selChunks, queryVec, chunkVecs: selVecs, maxChars: QA_CONTEXT_MAX, marker,
   });
+  // 候选外还有块被整体略过时也要标注截断（避免让模型以为看到了全部字幕）
+  if (shortlist.length < chunks.length && !out.includes(marker)) out += marker;
+  return out;
 }
 
 const QA_HISTORY_MAX = 50;    // 单视频问答历史上限，防爆 storage.local 配额
