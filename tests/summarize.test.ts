@@ -72,6 +72,25 @@ describe('summarizeTranscript', () => {
     expect(maxInFlight).toBe(3); // 13 块按 3 并发跑 → 峰值在飞 3
   });
 
+  it('notes 并发数可按 provider 自适应（传 5 时峰值在飞 5）', async () => {
+    const tr = t(50);
+    let inFlight = 0, maxInFlight = 0;
+    const p: LLMProvider = {
+      id: 'fake', isAvailable: async () => true,
+      complete: vi.fn(async ({ user }: any) => {
+        inFlight++;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        await new Promise(r => setTimeout(r, 5));
+        inFlight--;
+        const m = String(user).match(/第 (\d+)\/\d+ 段字幕/);
+        return m ? `NOTE(${m[1]})` : okJson;
+      }),
+    };
+    const s = await summarizeTranscript(p, tr, 'zh', { singleCallMax: 100, chunkMax: 500, notesConcurrency: 5 });
+    expect(s.tldr).toBe('T');
+    expect(maxInFlight).toBe(5); // 13 块按 5 并发 → 峰值 5
+  });
+
   it('single-chunk map-reduce shortcut uses one call', async () => {
     const p = provider(() => okJson);
     // full 超过 singleCallMax 走切块，但 chunkMax 足够大只切出 1 块 → 短路为单次调用

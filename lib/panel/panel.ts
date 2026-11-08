@@ -14,6 +14,8 @@ import { skeletonHtml, errorHtml, downloadText, downloadBlob, copyText, copyRich
 import { buildImageBlocks, renderSummaryImage } from './share-image';
 import { renderNotionHtml } from './notion-format';
 import { buildMarkdown } from '../export';
+import { panelInnerHtml } from './templates';
+import { showNotice as showNoticeAt, confirmShare as confirmShareAt } from './notice';
 
 type SettingsResponse = { ok?: boolean; settings?: { panelDefaultOpen?: boolean; autoSummarize?: boolean } };
 
@@ -108,11 +110,7 @@ export class SummaryPanel {
     p.setAttribute('role', 'dialog');
     p.setAttribute('aria-modal', 'false');
     p.setAttribute('aria-label', t('extName'));
-    p.innerHTML = `<div class="vs-head"><span>${t('extName')}</span><span class="vs-head-btns"><button class="vs-ibtn vs-settings" title="${t('btnSettings')}">${ICON.gear}</button><button class="vs-ibtn vs-close" title="${t('btnClose')}">${ICON.close}</button></span></div>
-      <div class="vs-tabs"><button class="vs-tab active" data-tab="summary">${t('tabSummary')}</button><button class="vs-tab" data-tab="mm">${t('tabMm')}</button><button class="vs-tab" data-tab="cc">${t('tabCc')}</button><button class="vs-tab" data-tab="qa">${t('tabQa')}</button></div>
-      <div class="vs-body"><div class="vs-summary-view" role="tabpanel" aria-label="${t('tabSummary')}"></div><div class="vs-mindmap-view" role="tabpanel" aria-label="${t('tabMm')}" hidden></div><div class="vs-cc-view" role="tabpanel" aria-label="${t('tabCc')}" hidden><input class="vs-cc-search" placeholder="${t('ccSearchPlaceholder')}"/><div class="vs-cc-list"></div></div><div class="vs-qa-view" role="tabpanel" aria-label="${t('tabQa')}" hidden><div class="vs-qa-list"></div><p class="vs-qa-empty">${t('qaEmpty')}</p></div></div>
-      <div class="vs-qa" hidden><input class="vs-qa-input" placeholder="${t('qaPlaceholder')}"/><button class="vs-qa-web" title="${t('qaWebHint')}">${t('qaWebToggle')}</button><button class="vs-qa-send" title="${t('btnAsk')}">${ICON.send}</button></div>
-      <div class="vs-actions"><select class="vs-track" hidden></select><div class="vs-tools"><button class="vs-ibtn vs-regen" title="${t('btnRegen')}">${ICON.regen}</button><span class="vs-menu-wrap"><button class="vs-ibtn vs-exp" title="${t('btnExport')}">${ICON.download}</button><span class="vs-menu" hidden><button data-kind="md">${t('exportMd')}</button><button data-kind="srt">${t('exportSrt')}</button></span></span><button class="vs-ibtn vs-copy-md" title="${t('btnCopyMd')}">${ICON.copy}</button><button class="vs-ibtn vs-share" title="${t('btnShare')}">${ICON.share}</button><button class="vs-ibtn vs-share-img" title="${t('btnShareImage')}" aria-label="${t('btnShareImage')}">${ICON.image}</button><button class="vs-ibtn vs-copy-notion" title="${t('btnCopyNotion')}" aria-label="${t('btnCopyNotion')}">${ICON.notion}</button></div></div>`;
+    p.innerHTML = panelInnerHtml();
     this.shadow.appendChild(p);
     p.querySelector('.vs-close')!.addEventListener('click', () => this.close());
     p.querySelectorAll<HTMLElement>('.vs-tab').forEach(t => {
@@ -558,32 +556,7 @@ export class SummaryPanel {
 
   // 分享前确认：telegra.ph 是公开第三方页面，发出去收不回——必须先让用户知情
   private confirmShare(): Promise<boolean> {
-    return new Promise(resolve => {
-      const b = this.body();
-      if (!b) return resolve(false);
-      b.querySelector('.vs-notice')?.remove();
-      const n = document.createElement('div');
-      n.className = 'vs-notice';
-      const span = document.createElement('span');
-      span.textContent = t('shareConfirm');
-      n.appendChild(span);
-      const wrap = document.createElement('span');
-      wrap.style.whiteSpace = 'nowrap';
-      const mkBtn = (txt: string, v: boolean) => {
-        const a = document.createElement('a');
-        a.href = '#';
-        a.textContent = txt;
-        a.addEventListener('click', e => { e.preventDefault(); n.remove(); resolve(v); });
-        return a;
-      };
-      wrap.appendChild(mkBtn(t('btnPublish'), true));
-      const sep = document.createElement('span');
-      sep.textContent = ' / ';
-      wrap.appendChild(sep);
-      wrap.appendChild(mkBtn(t('btnCancel'), false));
-      n.appendChild(wrap);
-      b.prepend(n);
-    });
+    return confirmShareAt(this.body());
   }
 
   // 分享：SW 端发 telegra.ph 匿名页，回链复制进剪贴板
@@ -659,28 +632,9 @@ export class SummaryPanel {
     }
   }
 
-  // body 顶部提示：不覆盖总结/导图内容，4s 自动消失；可选重试链接
+  // body 顶部提示：不覆盖总结/导图内容，4s 自动消失；可选重试链接（实现见 ./notice）
   private showNotice(msg: string, retry?: () => void) {
-    const b = this.body();
-    if (!b) return;
-    b.querySelector('.vs-notice')?.remove();
-    const n = document.createElement('div');
-    n.className = 'vs-notice';
-    n.setAttribute('role', 'status');
-    n.setAttribute('aria-live', 'polite');
-    const span = document.createElement('span');
-    span.textContent = msg;
-    n.appendChild(span);
-    if (retry) {
-      const a = document.createElement('a');
-      a.href = '#';
-      a.textContent = t('btnRetry');
-      a.addEventListener('click', e => { e.preventDefault(); n.remove(); retry(); });
-      n.appendChild(a);
-    }
-    b.prepend(n);
-    // 带重试的错误提示保留到用户操作/下条 notice；纯提示 4s 自动消失
-    if (!retry) setTimeout(() => n.remove(), 4_000);
+    showNoticeAt(this.body(), msg, retry);
   }
 
   private async ask() {

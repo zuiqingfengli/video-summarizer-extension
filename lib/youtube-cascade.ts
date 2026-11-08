@@ -26,6 +26,9 @@ export interface YoutubeCascadeDeps {
   // 客户端轮换清单与「上次可用客户端」——由调用方从 storage 载入（可远程覆盖 + 自愈优先）
   clients?: YtClient[];
   lastGoodTag?: string | null;
+  // 可选：① timedtext 与 ② get_transcript 并行（两者都是页面内独立便宜请求）。
+  // 开启后任一慢/空都不拖累另一路，缩短首屏；代价是两路都可用时会多发一个 gt 请求。
+  parallelFirstStages?: boolean;
 }
 
 export interface YoutubeCascadeResult {
@@ -81,26 +84,58 @@ export async function fetchYoutubeCaptions(
     cfgSrc = apiKey ? 'fetch' : 'none';
   }
 
-  // ① timedtext
-  if (track) await tryJson3(track.baseUrl, 'tt');
-
-  // ② Innertube get_transcript（"显示文字稿"面板 API，params 在 engagementPanels）
-  if (!segments.length) {
-    const params = getTranscriptParams(pr);
-    if (params && apiKey) {
+  const EMPTY = { seg: [] as TranscriptSegment[], err: '' };
+  // 单条 timedtext/po t 抓取并解析；不修改共享状态，便于并行编排
+  const parseTt = async (baseUrl: string | undefined, tag: string): Promise<{ seg: TranscriptSegment[]; err: string }> => {
+    if (!baseUrl) return EMPTY;
+    try {
+      const res = await doFetch(json3Url(baseUrl));
+      const text = res.ok ? await res.text() : '';
+      if (!res.ok) return { seg: [], err: ` | ${tag}:HTTP${res.status}` };
+      if (!text) return { seg: [], err: ` | ${tag}:empty` };
+      try {
+        const seg = parseJson3(JSON.parse(text));
+        return { seg, err: seg.length ? '' : ` | ${tag}:not-json ${text.slice(0, 60)}` };
+      } catch { return { seg: [], err: ` | ${tag}:not-json ${text.slice(0, 60)}` }; }
+    } catch (e: any) { return { seg: [], err: ` | ${tag}:${String(e?.message ?? e).slice(0, 60)}` }; }
+  };
+  const gtParams = getTranscriptParams(pr);
+  const captureGt = async (): Promise<{ seg: TranscriptSegment[]; err: string }> => {
+    try {
       const j = await doFetch(`https://www.youtube.com/youtubei/v1/get_transcript?key=${apiKey}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           context: { client: { clientName: 'WEB', clientVersion: clientVer, hl: 'en' } },
-          params,
+          params: gtParams,
         }),
       }).then(r => (r.ok ? r.json() : null)).catch(() => null);
-      if (j) segments = parseGetTranscript(j);
-      if (segments.length) route = 'gt';
-      else capFetchError += ' | gt:empty';
-    } else {
-      capFetchError += ` | gt:no-params/key:${cfgSrc}`;
+      if (!j) return EMPTY; // 请求失败不追加诊断（与原行为一致）
+      const seg = parseGetTranscript(j);
+      return { seg, err: seg.length ? '' : ' | gt:empty' };
+    } catch { return EMPTY; }
+  };
+
+  if (deps.parallelFirstStages) {
+    // ①+② 并行：两路都可用时同时发起，tt 结果优先
+    const ttJob = track ? parseTt(track.baseUrl, 'tt') : Promise.resolve(EMPTY);
+    const gtJob = gtParams && apiKey ? captureGt() : Promise.resolve({ seg: [] as TranscriptSegment[], err: ` | gt:no-params/key:${cfgSrc}` });
+    const [ttRes, gtRes] = await Promise.all([ttJob, gtJob]);
+    capFetchError += ttRes.err + gtRes.err;
+    if (ttRes.seg.length) { segments = ttRes.seg; route = 'tt'; }
+    else if (gtRes.seg.length) { segments = gtRes.seg; route = 'gt'; }
+  } else {
+    // ① timedtext（顺序）
+    if (track) { const r = await parseTt(track.baseUrl, 'tt'); capFetchError += r.err; if (r.seg.length) { segments = r.seg; route = 'tt'; } }
+    // ② Innertube get_transcript（"显示文字稿"面板 API，params 在 engagementPanels）
+    if (!segments.length) {
+      if (gtParams && apiKey) {
+        const g = await captureGt();
+        capFetchError += g.err; segments = g.seg;
+        if (segments.length) route = 'gt';
+      } else {
+        capFetchError += ` | gt:no-params/key:${cfgSrc}`;
+      }
     }
   }
 

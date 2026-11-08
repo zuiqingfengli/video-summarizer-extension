@@ -10,6 +10,8 @@ interface Limits {
   // 可选：单次调用的 token 预算。给出时即使字符数未超 singleCallMax，
   // 预估 token 超预算也直接走分段——避免先发一次注定撞上下文的超大请求。
   singleCallMaxTokens?: number;
+  // 可选：notes 阶段并发数。云端可更高（如 5）压缩长视频总时长；本地/Nano 应串行（1）。
+  notesConcurrency?: number;
 }
 const DEFAULT_LIMITS: Limits = { singleCallMax: SINGLE_CALL_MAX, chunkMax: CHUNK_MAX };
 
@@ -24,7 +26,7 @@ export async function summarizeTranscript(
   limits: Partial<Limits> = {}, opts: SummarizeOpts = {},
 ): Promise<Summary> {
   if (!t.segments.length) throw new VideoSummaryError('NO_CAPTIONS', '字幕内容为空');
-  const { singleCallMax, chunkMax, singleCallMaxTokens } = { ...DEFAULT_LIMITS, ...limits };
+  const { singleCallMax, chunkMax, singleCallMaxTokens, notesConcurrency } = { ...DEFAULT_LIMITS, ...limits };
   // 最终一次调用：有流式实现且上层要了 delta 就走 stream，否则 complete。
   // 流式是感知增强而非必需——端点不支持/中途断流时静默回退 complete 保住结果
   const runFinal = async (prompt: Prompt): Promise<string> => {
@@ -59,9 +61,9 @@ export async function summarizeTranscript(
     opts.onProgress?.({ stage: 'reduce' });
     return final(buildFinalPrompt(chunks[0].text, lang, opts.customPrompt), t.segments);
   }
-  // notes 分批并发：长视频从 N 次串行降为 N/3 轮；限流 3 防端点/本地模型被打爆。
+  // notes 分批并发：长视频从 N 次串行降为 N/C 轮；并发数自适应（云端更高，本地/Nano 串行）。
   // allSettled：单块失败（限流/超时）不整盘崩——降级为该块原文截断进 reduce
-  const CONCURRENCY = 3;
+  const CONCURRENCY = notesConcurrency && notesConcurrency > 0 ? notesConcurrency : 3;
   const notes: string[] = [];
   for (let i = 0; i < chunks.length; i += CONCURRENCY) {
     const batch = chunks.slice(i, i + CONCURRENCY);

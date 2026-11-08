@@ -6,6 +6,7 @@ import { extractJsonObject, getCaptionTracks, type CaptionTrack } from '../lib/e
 import type { VideoRef } from '../lib/types';
 import { fetchYoutubeCaptions } from '../lib/youtube-cascade';
 import { loadYtClients, loadLastGoodClient, recordLastGoodClient } from '../lib/platform-config';
+import { installRouteWatcher } from '../lib/navigation-watch';
 import { SummaryPanel } from '../lib/panel/panel';
 import { MT, type TabMessage } from '../lib/messages';
 
@@ -122,6 +123,7 @@ export default defineContentScript({
           buildTag: `b${__BUILD_TS__}`,
           clients: ytClients,
           lastGoodTag,
+          parallelFirstStages: true,
         }, pickedTrack);
         // 自愈：记住本次成功的客户端，下次优先复用（失败的仍在后续轮换里自动跳过失败项）
         if (route === 'droid' || route === 'ios' || route === 'mweb') {
@@ -173,23 +175,25 @@ export default defineContentScript({
       };
     };
 
-    const check = () => {
+    // 当前视频标识：YouTube 用 v=；B站把分P ?p 并入（同 bvid 换分P 也是"换视频"）
+    const videoKey = (): string | null => {
       const videoId = isYoutube
         ? new URLSearchParams(location.search).get('v')
         : extractBvid(location.href);
-      // B站同 bvid 换分P（SPA 改 ?p=N）也是"换视频"——否则面板一直挂着上一分P的总结；
-      // YouTube 的 v= 即视频本身，无需并入参数
-      const key = isYoutube || !videoId
+      return isYoutube || !videoId
         ? videoId
         : `${videoId}?p=${new URLSearchParams(location.search).get('p') ?? '1'}`;
+    };
+    const check = () => {
+      const key = videoKey();
       // key 未变不重建；换视频/离开视频页销毁旧面板，
       // panel.destroyed 会阻断在飞请求把旧视频结果写进新面板
       if (key === currentVideoId) return;
       currentVideoId = key;
       panel?.destroy();
-      // isCurrent 闭包绑定创建时的 key：轮询窗口期内旧面板的在飞请求/回写
-      // 由面板 alive() 即时拦截，不等下一次 check()
-      panel = videoId ? new SummaryPanel(getPayload, getTracks, () => currentVideoId === key) : null;
+      // isCurrent 闭包绑定创建时的 key：窗口期内旧面板的在飞请求/回写
+      // 由面板 alive() 即时拦截，不等下一次导航事件
+      panel = key ? new SummaryPanel(getPayload, getTracks, () => currentVideoId === key) : null;
     };
 
     // Alt+S 快捷键（SW commands.onCommand 转发）；非视频页 panel 为 null 无操作
@@ -237,9 +241,11 @@ export default defineContentScript({
       return undefined as never;
     });
 
-    // SPA 导航：YouTube 有 yt-navigate-finish；B站无可靠事件，用轮询兜底
+    // SPA 导航：YouTube 有 yt-navigate-finish 事件；B站无可靠事件，
+    // 改用路由钩子（popstate / Navigation API）+ 标题/分P MutationObserver，
+    // 取代旧的 1.5s 轮询——只在视频 key 变化时重建面板
     window.addEventListener('yt-navigate-finish', check);
-    if (!isYoutube) setInterval(check, 1500);
+    if (!isYoutube) installRouteWatcher({ getKey: videoKey, onChange: check });
     check();
   },
 });

@@ -23,6 +23,18 @@ describe('OpenAICompatProvider', () => {
     expect(JSON.parse(init.body).messages).toEqual([{ role: 'system', content: 'sys' }, { role: 'user', content: 'u' }]);
   });
 
+  it('默认带 max_tokens（防止无界输出）', async () => {
+    const fetcher = vi.fn(async (_u: string, _i: any) => ({ ok: true, json: async () => ({ choices: [{ message: { content: 'S' } }] }) }));
+    await new OpenAICompatProvider(cfg, fetcher as any).complete({ system: '', user: '' });
+    expect(JSON.parse(fetcher.mock.calls[0][1].body).max_tokens).toBe(8192);
+  });
+
+  it('可用 cfg.maxTokens 覆盖 max_tokens', async () => {
+    const fetcher = vi.fn(async (_u: string, _i: any) => ({ ok: true, json: async () => ({ choices: [{ message: { content: 'S' } }] }) }));
+    await new OpenAICompatProvider({ ...cfg, maxTokens: 1234 }, fetcher as any).complete({ system: '', user: '' });
+    expect(JSON.parse(fetcher.mock.calls[0][1].body).max_tokens).toBe(1234);
+  });
+
   it('throws LLM_FAILED on non-2xx', async () => {
     const fetcher = vi.fn(async () => ({ ok: false, status: 401, text: async () => 'unauthorized' }));
     await expect(new OpenAICompatProvider(cfg, fetcher as any).complete({ system: '', user: '' }))

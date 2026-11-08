@@ -2,11 +2,15 @@ import type { LLMProvider, Prompt } from '../types';
 import { VideoSummaryError } from '../types';
 import { retryAfterMs, sleep } from '../http';
 
+// 单次补全的输出 token 上限：防止模型跑偏/无限输出造成无界延迟与费用。
+// 8192 对总结（要点+章节 JSON）、思维导图、问答回答均足够；可由 cfg.maxTokens 覆盖。
+export const DEFAULT_MAX_TOKENS = 8192;
+
 // 兼容 OpenAI /chat/completions 协议的 BYOK provider（DeepSeek、OpenAI、各类网关等）
 export class OpenAICompatProvider implements LLMProvider {
   readonly id = 'byok';
   constructor(
-    private cfg: { endpoint: string; apiKey: string; model: string },
+    private cfg: { endpoint: string; apiKey: string; model: string; maxTokens?: number },
     private fetcher: typeof fetch = fetch,
   ) {}
 
@@ -19,6 +23,7 @@ export class OpenAICompatProvider implements LLMProvider {
       model: this.cfg.model,
       messages: [{ role: 'system', content: system }, { role: 'user', content: user }],
       temperature: 0.3, stream,
+      max_tokens: this.cfg.maxTokens ?? DEFAULT_MAX_TOKENS,
     });
   }
   private async post(url: string, system: string, user: string, stream: boolean, timeout: number): Promise<Response> {

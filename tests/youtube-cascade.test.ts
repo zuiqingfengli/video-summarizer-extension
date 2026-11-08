@@ -63,6 +63,24 @@ describe('fetchYoutubeCaptions cascade', () => {
     expect(r.route).toBe('tt');
   });
 
+  it('E5：①tt 与②gt 并行（两路都可用时并发发起，tt 优先）', async () => {
+    let inFlight = 0, maxInFlight = 0;
+    const f = vi.fn(async (u: any) => {
+      const us = String(u);
+      if (us.includes('timedtext') || us.includes('get_transcript')) {
+        inFlight++; maxInFlight = Math.max(maxInFlight, inFlight);
+        await new Promise(r => setTimeout(r, 5));
+        inFlight--;
+        return us.includes('timedtext') ? res(true, json3Body) : res(true, gtResp);
+      }
+      return res(false, '', 404);
+    });
+    const r = await fetchYoutubeCaptions('V', prWithGt(), 'en', deps({ fetch: f as any, parallelFirstStages: true }));
+    expect(r.route).toBe('tt'); // tt 优先
+    expect(r.segments).toHaveLength(1);
+    expect(maxInFlight).toBe(2); // 两路并发在飞
+  });
+
   it('tt 空 body → ② get_transcript 成功', async () => {
     const f = vi.fn(async (u: any, _o: any) =>
       String(u).includes('timedtext') ? res(true, '') : res(true, gtResp));

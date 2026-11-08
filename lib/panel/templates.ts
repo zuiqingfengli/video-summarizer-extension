@@ -1,0 +1,11 @@
+// 面板骨架 HTML（从 panel.ts 的 open() 抽出）——纯模板，无副作用，集中维护结构与 aria 语义。
+import { t } from '../i18n';
+import { ICON } from './icons';
+
+export function panelInnerHtml(): string {
+  return `<div class="vs-head"><span>${t('extName')}</span><span class="vs-head-btns"><button class="vs-ibtn vs-settings" title="${t('btnSettings')}">${ICON.gear}</button><button class="vs-ibtn vs-close" title="${t('btnClose')}">${ICON.close}</button></span></div>
+      <div class="vs-tabs"><button class="vs-tab active" data-tab="summary">${t('tabSummary')}</button><button class="vs-tab" data-tab="mm">${t('tabMm')}</button><button class="vs-tab" data-tab="cc">${t('tabCc')}</button><button class="vs-tab" data-tab="qa">${t('tabQa')}</button></div>
+      <div class="vs-body"><div class="vs-summary-view" role="tabpanel" aria-label="${t('tabSummary')}"></div><div class="vs-mindmap-view" role="tabpanel" aria-label="${t('tabMm')}" hidden></div><div class="vs-cc-view" role="tabpanel" aria-label="${t('tabCc')}" hidden><input class="vs-cc-search" placeholder="${t('ccSearchPlaceholder')}"/><div class="vs-cc-list"></div></div><div class="vs-qa-view" role="tabpanel" aria-label="${t('tabQa')}" hidden><div class="vs-qa-list"></div><p class="vs-qa-empty">${t('qaEmpty')}</p></div></div>
+      <div class="vs-qa" hidden><input class="vs-qa-input" placeholder="${t('qaPlaceholder')}"/><button class="vs-qa-web" title="${t('qaWebHint')}">${t('qaWebToggle')}</button><button class="vs-qa-send" title="${t('btnAsk')}">${ICON.send}</button></div>
+      <div class="vs-actions"><select class="vs-track" hidden></select><div class="vs-tools"><button class="vs-ibtn vs-regen" title="${t('btnRegen')}">${ICON.regen}</button><span class="vs-menu-wrap"><button class="vs-ibtn vs-exp" title="${t('btnExport')}">${ICON.download}</button><span class="vs-menu" hidden><button data-kind="md">${t('exportMd')}</button><button data-kind="srt">${t('exportSrt')}</button></span></span><button class="vs-ibtn vs-copy-md" title="${t('btnCopyMd')}">${ICON.copy}</button><button class="vs-ibtn vs-share" title="${t('btnShare')}">${ICON.share}</button><button class="vs-ibtn vs-share-img" title="${t('btnShareImage')}" aria-label="${t('btnShareImage')}">${ICON.image}</button><button class="vs-ibtn vs-copy-notion" title="${t('btnCopyNotion')}" aria-label="${t('btnCopyNotion')}">${ICON.notion}</button></div></div>`;
+}
