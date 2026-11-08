@@ -4,7 +4,7 @@ import { testAsrEndpoint } from '../../lib/asr/bilibili';
 import { testChatEndpoint } from '../../lib/llm/openai-compat';
 import { deleteHistoryEntry, listHistory } from '../../lib/history';
 import { clearDiag, loadDiag } from '../../lib/diagnostics';
-import { loadHealth, platformHealths } from '../../lib/platform-health';
+import { loadHealth, platformHealths, worstStatus } from '../../lib/platform-health';
 import { t } from '../../lib/i18n';
 import { MT } from '../../lib/messages';
 import type { Settings } from '../../lib/types';
@@ -310,6 +310,7 @@ async function renderDiag() {
       }
     }
     await renderHealth(box);
+    await renderDriftBanner();
   } catch {
     box.textContent = t('diagEmpty');
   }
@@ -338,8 +339,100 @@ async function renderHealth(box: HTMLElement): Promise<void> {
     st.textContent = `${t(HEALTH_STATUS_KEY[p.status])} · ${p.ok}/${p.ok + p.fail}${pct}`;
     row.append(lp, st);
     box.appendChild(row);
+    // 非正常平台追加分路由明细：看清是哪一级（tt/gt/pot…、subtitle…、bing）在连续失败
+    if (p.status !== 'ok') {
+      const bad = p.routes
+        .filter(r => r.stat.fail > 0)
+        .sort((a, b) => b.stat.consecFail - a.stat.consecFail || b.stat.fail - a.stat.fail);
+      for (const r of bad) {
+        const sub = document.createElement('div');
+        sub.className = 'drow sub';
+        const nm = document.createElement('span');
+        nm.className = 'dpath';
+        nm.textContent = `↳ ${r.route}`;
+        const info = document.createElement('span');
+        info.className = 'dstat';
+        info.textContent = `${t('healthFailCnt', String(r.stat.fail))} · ${t('healthConsecCnt', String(r.stat.consecFail))}`;
+        sub.append(nm, info);
+        box.appendChild(sub);
+      }
+    }
   }
 }
+
+// 顶部漂移横幅：任一平台 drift/degraded 时显性提示「疑似上游改版」，并给一键复制诊断。
+// 关闭仅在本次会话内隐藏（sessionStorage），避免反复打扰但换页仍可见。
+async function renderDriftBanner(): Promise<void> {
+  const banner = $('driftBanner');
+  let worst: ReturnType<typeof worstStatus> = 'ok';
+  let names = '';
+  try {
+    const list = platformHealths(await loadHealth(browser.storage.local)).filter(p => p.ok + p.fail > 0);
+    worst = worstStatus(list);
+    names = list.filter(p => p.status === worst).map(p => HEALTH_PLATFORM_LABEL[p.platform] ?? p.platform).join(' / ');
+  } catch { /* 读失败不弹横幅 */ }
+  if (worst === 'ok' || sessionStorage.getItem('driftBannerHidden') === '1') {
+    banner.hidden = true;
+    banner.textContent = '';
+    return;
+  }
+  banner.hidden = false;
+  banner.className = `banner ${worst}`;
+  banner.textContent = '';
+  const icon = document.createElement('span');
+  icon.className = 'bicon';
+  icon.textContent = worst === 'drift' ? '⚠' : '!';
+  const msg = document.createElement('span');
+  msg.className = 'btext';
+  msg.textContent = t(worst === 'drift' ? 'driftBannerDrift' : 'driftBannerDegraded', names);
+  const copy = document.createElement('button');
+  copy.type = 'button';
+  copy.className = 'ghost';
+  copy.textContent = t('btnCopyDiag');
+  copy.addEventListener('click', () => void copyDiag());
+  const close = document.createElement('button');
+  close.type = 'button';
+  close.className = 'bclose';
+  close.setAttribute('aria-label', t('btnDismiss'));
+  close.textContent = '×';
+  close.addEventListener('click', () => {
+    sessionStorage.setItem('driftBannerHidden', '1');
+    banner.hidden = true;
+  });
+  banner.append(icon, msg, copy, close);
+}
+
+// 一键复制诊断：接口计数 + 最近失败 + 平台健康，纯文本便于贴给作者排查。
+async function copyDiag(): Promise<void> {
+  try {
+    const d = await loadDiag(browser.storage.local);
+    const h = await loadHealth(browser.storage.local);
+    const lines = ['# 视频总结诊断', `时间: ${new Date().toISOString()}`, '', '## 接口计数'];
+    for (const path of Object.keys(d.counters).sort()) {
+      const c = d.counters[path];
+      lines.push(`${path}: ok=${c.ok} fail=${c.fail}`);
+    }
+    if (d.recent.length) {
+      lines.push('', '## 最近失败');
+      for (const e of d.recent) {
+        lines.push(`${new Date(e.at).toISOString()} ${e.path}${e.code ? ` [${e.code}]` : ''} ${e.msg}`);
+      }
+    }
+    const list = platformHealths(h).filter(p => p.ok + p.fail > 0);
+    if (list.length) {
+      lines.push('', '## 平台健康');
+      for (const p of list) {
+        const pct = p.successRate === null ? '' : ` (${Math.round(p.successRate * 100)}%)`;
+        lines.push(`${p.platform}: ${p.status} ${p.ok}/${p.ok + p.fail}${pct}`);
+      }
+    }
+    await navigator.clipboard.writeText(lines.join('\n'));
+    showStatus(t('diagCopied'));
+  } catch {
+    showStatus(t('diagCopyFail'), '#dc2626');
+  }
+}
+
 $('diagClear').addEventListener('click', async () => {
   await clearDiag(browser.storage.local);
   void renderDiag();

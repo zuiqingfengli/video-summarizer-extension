@@ -1,8 +1,9 @@
 import { describe, it, expect } from 'vitest';
 import {
   applyHealthEvent, decodeHealth, emptyHealth, loadHealth, recordHealth,
-  platformHealths, HEALTH_KEY, HEALTH_RECENT_MAX,
+  platformHealths, worstStatus, HEALTH_KEY, HEALTH_RECENT_MAX,
 } from '../lib/platform-health';
+import type { PlatformHealth } from '../lib/platform-health';
 import { fakeStorage } from './fakes';
 
 describe('platform-health 状态机', () => {
@@ -76,5 +77,23 @@ describe('platform-health 状态机', () => {
       remove: async () => {},
     };
     await expect(recordHealth(bad as never, 'youtube', 'tt', true)).resolves.toBeUndefined();
+  });
+});
+
+describe('worstStatus 聚合（诊断页横幅用）', () => {
+  const mk = (platform: PlatformHealth['platform'], status: PlatformHealth['status']): PlatformHealth =>
+    ({ platform, status, ok: status === 'ok' ? 1 : 0, fail: status === 'ok' ? 0 : 1, successRate: status === 'ok' ? 1 : 0, routes: [] });
+
+  it('空列表 → ok', () => {
+    expect(worstStatus([])).toBe('ok');
+  });
+  it('全部 ok → ok', () => {
+    expect(worstStatus([mk('youtube', 'ok'), mk('bilibili', 'ok'), mk('websearch', 'ok')])).toBe('ok');
+  });
+  it('任一 degraded（无 drift）→ degraded', () => {
+    expect(worstStatus([mk('youtube', 'ok'), mk('bilibili', 'degraded')])).toBe('degraded');
+  });
+  it('任一 drift → drift（优先级高于 degraded）', () => {
+    expect(worstStatus([mk('youtube', 'degraded'), mk('bilibili', 'drift')])).toBe('drift');
   });
 });

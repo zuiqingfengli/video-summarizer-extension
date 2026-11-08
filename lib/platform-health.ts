@@ -131,3 +131,10 @@ export function platformHealths(state: HealthState): PlatformHealth[] {
     };
   });
 }
+
+// 取一组平台健康的最严重状态（drift > degraded > ok）——诊断页顶部横幅据此决定是否告警。
+export function worstStatus(list: PlatformHealth[]): HealthStatus {
+  if (list.some(p => p.status === 'drift')) return 'drift';
+  if (list.some(p => p.status === 'degraded')) return 'degraded';
+  return 'ok';
+}

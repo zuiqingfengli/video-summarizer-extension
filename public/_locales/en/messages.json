@@ -116,5 +116,13 @@
   "healthTitle": { "message": "Platform health (upstream success rate)" },
   "healthOk": { "message": "ok" },
   "healthDegraded": { "message": "unstable" },
-  "healthDrift": { "message": "likely changed/broken" }
+  "healthDrift": { "message": "likely changed/broken" },
+  "healthFailCnt": { "message": "failed $1" },
+  "healthConsecCnt": { "message": "consecutive $1" },
+  "driftBannerDrift": { "message": "Possible platform change: $1 interfaces have been failing repeatedly. Copy diagnostics to report." },
+  "driftBannerDegraded": { "message": "$1 interfaces show some failures; degraded handling is active." },
+  "btnCopyDiag": { "message": "Copy diagnostics" },
+  "btnDismiss": { "message": "Dismiss" },
+  "diagCopied": { "message": "Diagnostics copied to clipboard" },
+  "diagCopyFail": { "message": "Copy failed" }
 }

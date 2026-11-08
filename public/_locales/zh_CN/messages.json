@@ -116,5 +116,13 @@
   "healthTitle": { "message": "平台健康（上游接口成功率）" },
   "healthOk": { "message": "正常" },
   "healthDegraded": { "message": "不稳定" },
-  "healthDrift": { "message": "疑似改版/失效" }
+  "healthDrift": { "message": "疑似改版/失效" },
+  "healthFailCnt": { "message": "失败 $1" },
+  "healthConsecCnt": { "message": "连续 $1" },
+  "driftBannerDrift": { "message": "疑似平台改版：$1 的接口近期连续失败，可能上游已变更。可复制诊断反馈。" },
+  "driftBannerDegraded": { "message": "$1 接口出现少量失败，已自动降级处理。" },
+  "btnCopyDiag": { "message": "复制诊断" },
+  "btnDismiss": { "message": "关闭" },
+  "diagCopied": { "message": "诊断已复制到剪贴板" },
+  "diagCopyFail": { "message": "复制失败" }
 }

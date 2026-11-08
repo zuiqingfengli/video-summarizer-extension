@@ -44,9 +44,23 @@ button.ghost:hover{background:var(--hover);opacity:1}
 #diag .dstat .dfail{color:var(--err);font-weight:600}
 #diag .dmeta{flex:none;color:var(--muted)}
 #diag .dmsg{flex:1;min-width:0;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#diag .drow.sub{font-size:11px;color:var(--muted)}
+#diag .drow.sub .dpath{min-width:88px;font-weight:400;padding-left:12px}
+.banner{display:flex;align-items:center;gap:10px;margin:0 0 14px;padding:10px 14px;border-radius:10px;border:1px solid var(--border);font-size:13px;line-height:1.5}
+.banner[hidden]{display:none}
+.banner.drift{background:color-mix(in srgb,var(--err) 10%,transparent);border-color:color-mix(in srgb,var(--err) 40%,transparent)}
+.banner.degraded{background:color-mix(in srgb,#d97706 12%,transparent);border-color:color-mix(in srgb,#d97706 40%,transparent)}
+.banner .bicon{flex:none;font-weight:700}
+.banner.drift .bicon{color:var(--err)}
+.banner.degraded .bicon{color:#d97706}
+.banner .btext{flex:1;min-width:0}
+.banner button{flex:none;padding:4px 12px;font-size:12px}
+.banner .bclose{background:transparent;color:var(--muted);border:0;padding:2px 6px;font-size:16px;line-height:1}
+.banner .bclose:hover{color:var(--fg)}
 </style></head><body>
 <h1 data-i18n="extName">视频总结</h1>
 <p class="sub" data-i18n="optSub"></p>
+<div id="driftBanner" class="banner" hidden></div>
 <fieldset><legend data-i18n="optProviderMode"></legend>
 <label><input type="radio" name="mode" value="auto"> <span data-i18n="modeAuto"></span></label>
 <label><input type="radio" name="mode" value="byok"> <span data-i18n="modeByok"></span></label>
