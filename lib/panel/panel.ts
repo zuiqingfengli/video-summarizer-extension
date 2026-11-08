@@ -4,13 +4,16 @@ import { errText, t } from '../i18n';
 import { plainizeMarkdown } from '../text-format';
 import type { AskResponse, ExportResponse, MindmapResponse, QaHistoryResponse, ShareResponse, SummarizeResponse, TranscriptViewResponse } from '../summarize-service';
 import type { CaptionTrack } from '../extractors/youtube';
-import type { ProgressInfo } from '../types';
+import type { ProgressInfo, Summary } from '../types';
 import { MT, type RuntimeMessage } from '../messages';
 import { CSS } from './css';
 import { ICON } from './icons';
 import { ccRow, qaItem, qaSources } from './list-items';
 import { PanelTransport, type PanelPayload } from './transport';
-import { skeletonHtml, errorHtml, downloadText, copyText, seekVideo } from './ui-utils';
+import { skeletonHtml, errorHtml, downloadText, downloadBlob, copyText, copyRichText, seekVideo } from './ui-utils';
+import { buildImageBlocks, renderSummaryImage } from './share-image';
+import { renderNotionHtml } from './notion-format';
+import { buildMarkdown } from '../export';
 
 type SettingsResponse = { ok?: boolean; settings?: { panelDefaultOpen?: boolean; autoSummarize?: boolean } };
 
@@ -36,6 +39,9 @@ export class SummaryPanel {
   private qaLoaded = false;      // 问答历史已回放过
   // 请求传输层（payload 缓存 + 字幕轨列表）独立于视图/状态机
   private transport: PanelTransport;
+  // 分享长图 / Notion 富文本需要结构化总结——summarize 成功时留存最近一次结果
+  private lastSummary?: Summary;
+  private lastTitle?: string;
 
   constructor(
     getPayload: (pickedTrack?: CaptionTrack) => Promise<PanelPayload | null>,
@@ -106,7 +112,7 @@ export class SummaryPanel {
       <div class="vs-tabs"><button class="vs-tab active" data-tab="summary">${t('tabSummary')}</button><button class="vs-tab" data-tab="mm">${t('tabMm')}</button><button class="vs-tab" data-tab="cc">${t('tabCc')}</button><button class="vs-tab" data-tab="qa">${t('tabQa')}</button></div>
       <div class="vs-body"><div class="vs-summary-view" role="tabpanel" aria-label="${t('tabSummary')}"></div><div class="vs-mindmap-view" role="tabpanel" aria-label="${t('tabMm')}" hidden></div><div class="vs-cc-view" role="tabpanel" aria-label="${t('tabCc')}" hidden><input class="vs-cc-search" placeholder="${t('ccSearchPlaceholder')}"/><div class="vs-cc-list"></div></div><div class="vs-qa-view" role="tabpanel" aria-label="${t('tabQa')}" hidden><div class="vs-qa-list"></div><p class="vs-qa-empty">${t('qaEmpty')}</p></div></div>
       <div class="vs-qa" hidden><input class="vs-qa-input" placeholder="${t('qaPlaceholder')}"/><button class="vs-qa-web" title="${t('qaWebHint')}">${t('qaWebToggle')}</button><button class="vs-qa-send" title="${t('btnAsk')}">${ICON.send}</button></div>
-      <div class="vs-actions"><select class="vs-track" hidden></select><div class="vs-tools"><button class="vs-ibtn vs-regen" title="${t('btnRegen')}">${ICON.regen}</button><span class="vs-menu-wrap"><button class="vs-ibtn vs-exp" title="${t('btnExport')}">${ICON.download}</button><span class="vs-menu" hidden><button data-kind="md">${t('exportMd')}</button><button data-kind="srt">${t('exportSrt')}</button></span></span><button class="vs-ibtn vs-copy-md" title="${t('btnCopyMd')}">${ICON.copy}</button><button class="vs-ibtn vs-share" title="${t('btnShare')}">${ICON.share}</button></div></div>`;
+      <div class="vs-actions"><select class="vs-track" hidden></select><div class="vs-tools"><button class="vs-ibtn vs-regen" title="${t('btnRegen')}">${ICON.regen}</button><span class="vs-menu-wrap"><button class="vs-ibtn vs-exp" title="${t('btnExport')}">${ICON.download}</button><span class="vs-menu" hidden><button data-kind="md">${t('exportMd')}</button><button data-kind="srt">${t('exportSrt')}</button></span></span><button class="vs-ibtn vs-copy-md" title="${t('btnCopyMd')}">${ICON.copy}</button><button class="vs-ibtn vs-share" title="${t('btnShare')}">${ICON.share}</button><button class="vs-ibtn vs-share-img" title="${t('btnShareImage')}" aria-label="${t('btnShareImage')}">${ICON.image}</button><button class="vs-ibtn vs-copy-notion" title="${t('btnCopyNotion')}" aria-label="${t('btnCopyNotion')}">${ICON.notion}</button></div></div>`;
     this.shadow.appendChild(p);
     p.querySelector('.vs-close')!.addEventListener('click', () => this.close());
     p.querySelectorAll<HTMLElement>('.vs-tab').forEach(t => {
@@ -115,6 +121,8 @@ export class SummaryPanel {
     p.querySelector('.vs-regen')!.addEventListener('click', () => void this.summarize(true));
     p.querySelector('.vs-copy-md')!.addEventListener('click', () => void this.copyMd());
     p.querySelector('.vs-share')!.addEventListener('click', () => void this.share());
+    p.querySelector('.vs-share-img')!.addEventListener('click', () => void this.shareImage());
+    p.querySelector('.vs-copy-notion')!.addEventListener('click', () => void this.copyNotion());
     p.querySelector('.vs-settings')!.addEventListener('click', () => {
       browser.runtime.sendMessage({ type: MT.OPEN_OPTIONS }).catch(() => {});
     });
@@ -351,6 +359,9 @@ export class SummaryPanel {
       if (!sv) return; // 面板已关闭；inFlight 在 finally 复位，结果直接丢弃
       if (res?.ok) {
         this.state = 'done';
+        // 留存结构化结果，供「分享长图 / Notion 富文本」使用
+        this.lastSummary = res.summary;
+        this.lastTitle = res.title || payload?.title;
         // 重渲总结视图；标题行：res.title 为服务端权威标题，缺失时退回 payload 的页面标题
         sv.innerHTML = renderSummaryHtml(res.summary, res.title || payload?.title, res.debug);
         sv.querySelectorAll<HTMLElement>('.vs-chapter').forEach(el => {
@@ -598,6 +609,53 @@ export class SummaryPanel {
       this.showNotice(String(e?.message ?? e), () => void this.share());
     } finally {
       this.expInFlight = false;
+    }
+  }
+
+  // 分享长图：把结构化总结渲染成 PNG（纯前端 canvas，零依赖、不联网）
+  private async shareImage() {
+    if (!this.alive()) return;
+    const s = this.lastSummary;
+    if (!s) { this.showNotice(t('needSummary')); return; }
+    if (this.expInFlight) return;
+    this.expInFlight = true;
+    this.setBtnDisabled('.vs-share-img', true);
+    try {
+      const payload = await this.transport.payload();
+      const title = this.lastTitle || payload?.title || document.title || '视频总结';
+      const blocks = buildImageBlocks(s, title, location.href, new Date().toLocaleDateString());
+      const blob = await renderSummaryImage(blocks);
+      if (!blob) { this.showNotice(t('errImage'), () => void this.shareImage()); return; }
+      const vid = String(payload?.videoId ?? 'video').replace(/[^\w.-]+/g, '_');
+      downloadBlob(`video-summarizer-${vid}.png`, blob);
+      this.showNotice(t('noticeImageSaved'));
+    } catch (e: any) {
+      if (!this.alive()) return;
+      if (this.isDeadContext(e)) { this.showContextInvalidated(); return; }
+      this.showNotice(String(e?.message ?? e), () => void this.shareImage());
+    } finally {
+      this.expInFlight = false;
+      this.setBtnDisabled('.vs-share-img', false);
+    }
+  }
+
+  // 复制为 Notion 富文本：写 text/html 到剪贴板，粘进 Notion 保留标题/列表/章节层级
+  private async copyNotion() {
+    if (!this.alive()) return;
+    const s = this.lastSummary;
+    if (!s) { this.showNotice(t('needSummary')); return; }
+    try {
+      const payload = await this.transport.payload();
+      const title = this.lastTitle || payload?.title || document.title || '视频总结';
+      const url = location.href;
+      const html = renderNotionHtml(s, title, url);
+      const text = buildMarkdown(s, { title, url });
+      await copyRichText(html, text);
+      this.showNotice(t('noticeNotionCopied'));
+    } catch (e: any) {
+      if (!this.alive()) return;
+      if (this.isDeadContext(e)) { this.showContextInvalidated(); return; }
+      this.showNotice(String(e?.message ?? e), () => void this.copyNotion());
     }
   }
 

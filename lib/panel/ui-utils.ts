@@ -23,6 +23,35 @@ export function downloadText(filename: string, content: string, kind: 'md' | 'sr
   setTimeout(() => URL.revokeObjectURL(url), 10_000);
 }
 
+// 纯数据下载（任意 Blob）：分享长图用 PNG blob
+export function downloadBlob(filename: string, blob: Blob): void {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 10_000);
+}
+
+// 富文本剪贴板：写入 text/html（Notion/Word 等可识别为结构化内容），失败退回纯文本
+export async function copyRichText(html: string, text: string): Promise<void> {
+  const nav = navigator as Navigator & { clipboard?: { write?: (items: ClipboardItem[]) => Promise<void> } };
+  if (nav.clipboard?.write && typeof ClipboardItem !== 'undefined') {
+    try {
+      await nav.clipboard.write([
+        new ClipboardItem({
+          'text/html': new Blob([html], { type: 'text/html' }),
+          'text/plain': new Blob([text], { type: 'text/plain' }),
+        }),
+      ]);
+      return;
+    } catch {
+      /* 退回纯文本 */
+    }
+  }
+  await copyText(text);
+}
+
 // clipboard API 需 secure context + 焦点；失败退回 textarea+execCommand
 export async function copyText(text: string): Promise<void> {
   try {
