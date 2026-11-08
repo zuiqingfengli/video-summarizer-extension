@@ -209,7 +209,7 @@ export async function handleSummarize(req: SummarizeRequest, deps?: Partial<Deps
     const tokenBudget = contextTokenBudget(provider.id, writeId.model);
     // notes 并发自适应：本地 Gemini Nano 串行（1），云端 BYOK 提高并发（5）压缩长视频总时长
     const summary = await summarizeTranscript(provider, transcript, settings.summaryLanguage,
-      { ...(tokenBudget ? { singleCallMaxTokens: Math.floor(tokenBudget * 0.9) } : {}), notesConcurrency: provider.id === 'nano' ? 1 : 5 }, {
+      { ...(tokenBudget ? { singleCallMaxTokens: Math.floor(tokenBudget * 0.9) } : {}), notesConcurrency: provider.id === 'nano' ? 1 : 3 }, {
       customPrompt: settings.customPrompt,
       onProgress: progress,
       onDelta: progress ? delta => progress({ stage: 'stream', delta }) : undefined,

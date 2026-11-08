@@ -159,6 +159,38 @@ describe('OpenAICompatProvider', () => {
     const p = new OpenAICompatProvider(cfg, fetcher as any);
     expect(await p.complete({ system: '', user: '' })).toBe('S');
   });
+
+  it('503 队列已满 → 退避重试后成功', async () => {
+    const r503 = new Response('{"error":{"message":"The request queue is full"}}', { status: 503, headers: { 'retry-after': '0' } });
+    const fetcher = vi.fn()
+      .mockResolvedValueOnce(r503)
+      .mockResolvedValueOnce(new Response(
+        JSON.stringify({ choices: [{ message: { content: 'S' } }] }), { status: 200 }));
+    const p = new OpenAICompatProvider(cfg, fetcher as any);
+    expect(await p.complete({ system: '', user: '' })).toBe('S');
+    expect(fetcher).toHaveBeenCalledTimes(2);
+  });
+
+  it('503 持续失败 → 友好「繁忙」提示，不把原始 JSON 抛给用户', async () => {
+    const body = '{"error":{"message":"*** ServiceUnavailableError: The request queue is full","type":"HttpStatus.SERVICE_UNAVAILABLE"}}';
+    const fetcher = vi.fn(async () => new Response(body, { status: 503, headers: { 'retry-after': '0' } }));
+    const err: any = await new OpenAICompatProvider(cfg, fetcher as any).complete({ system: '', user: '' }).catch(e => e);
+    expect(err.code).toBe('LLM_FAILED');
+    expect(err.message).toMatch(/繁忙|队列|稍后/);
+    expect(err.message).not.toContain('ServiceUnavailableError');
+    expect(err.message).not.toContain('{');
+  });
+
+  it('超时（TimeoutError）→ 友好超时提示', async () => {
+    const fetcher = vi.fn(async () => {
+      const e: any = new Error('signal timed out');
+      e.name = 'TimeoutError';
+      throw e;
+    });
+    const err: any = await new OpenAICompatProvider(cfg, fetcher as any).complete({ system: '', user: '' }).catch(e => e);
+    expect(err.code).toBe('LLM_FAILED');
+    expect(err.message).toMatch(/超时|稍后重试|重试/);
+  });
 });
 
 describe('testChatEndpoint（设置页测试连接）', () => {

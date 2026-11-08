@@ -27,8 +27,8 @@ export class OpenAICompatProvider implements LLMProvider {
     });
   }
   private async post(url: string, system: string, user: string, stream: boolean, timeout: number): Promise<Response> {
-    // 429 限流至多退避两轮（尊重 Retry-After）——BYOK 端点 RPM 限制常见，
-    // 直接抛错会让一次普通总结因瞬时超限失败
+    // 429 限流 + 502/503/504 网关过载（如免费网关「请求队列已满」）都至多退避两轮：
+    // 这类是瞬时故障，直接抛错会让一次普通总结无谓失败。
     for (let rlRetries = 0; ; rlRetries++) {
       try {
         // 必须取出再裸调：this.fetcher() 会让 this=provider 实例，
@@ -40,26 +40,48 @@ export class OpenAICompatProvider implements LLMProvider {
           body: this.buildBody(system, user, stream),
           signal: AbortSignal.timeout(timeout), // Chrome 103+；超时抛 AbortError，落入下方 catch 归一化为 LLM_FAILED
         });
-        if (res.status === 429 && rlRetries < 2) {
-          await sleep(retryAfterMs(res, rlRetries));
+        const transient = res.status === 429 || res.status === 502 || res.status === 503 || res.status === 504;
+        if (transient && rlRetries < 2) {
+          const raRaw = res.headers?.get?.('retry-after');
+          const ra = raRaw == null ? Number.NaN : Number(raRaw);
+          // 429 优先尊重 Retry-After；5xx 无 Retry-After 时用短退避（队列满通常很快恢复）
+          const delay = res.status === 429
+            ? retryAfterMs(res, rlRetries)
+            : (Number.isFinite(ra) ? Math.max(0, ra * 1000) : Math.min(300 * 2 ** rlRetries, 2000));
+          await sleep(delay);
           continue;
         }
         return res;
       } catch (e) {
         if (e instanceof VideoSummaryError) throw e; // 注入的 fetcher 已归类时不再重复包装
-        // 网络层异常（断网、CORS、DNS、超时）统一归类 LLM_FAILED，避免被上层兜底成 FETCH_FAILED
-        throw new VideoSummaryError('LLM_FAILED', `LLM 网络请求失败: ${String((e as Error)?.message ?? e).slice(0, 200)}`);
+        const msg = String((e as Error)?.message ?? e);
+        const name = (e as { name?: string })?.name;
+        // 超时（AbortSignal.timeout → TimeoutError / 'signal timed out'）单独给可行动提示
+        if (name === 'TimeoutError' || name === 'AbortError' || /timed out|timeout|abort/i.test(msg)) {
+          throw new VideoSummaryError('LLM_FAILED', 'LLM 请求超时——模型或端点响应过慢，请稍后重试或更换更快的模型');
+        }
+        // 网络层异常（断网、CORS、DNS）统一归类 LLM_FAILED，避免被上层兜底成 FETCH_FAILED
+        throw new VideoSummaryError('LLM_FAILED', `LLM 网络请求失败: ${msg.slice(0, 200)}`);
       }
     }
   }
   private async checkOk(res: Response) {
-    if (!res.ok) {
-      let detail = '';
-      try {
-        detail = (await res.text()).slice(0, 200);
-      } catch { /* 读取错误体失败时不影响主错误 */ }
-      throw new VideoSummaryError('LLM_FAILED', `LLM 请求失败 ${res.status}${detail ? `: ${detail}` : ''}`);
+    if (res.ok) return;
+    let detail = '';
+    try {
+      detail = (await res.text()).slice(0, 200);
+    } catch { /* 读取错误体失败时不影响主错误 */ }
+    const s = res.status;
+    const clean = detail.replace(/\s+/g, ' ').slice(0, 120);
+    // 上游过载/队列满：给「繁忙，请稍后重试」而非把服务端 JSON 原样抛给用户
+    if (s === 502 || s === 503 || s === 504 || /queue is full|service.?unavailable|overload|too many requests|繁忙|队列已满|过载/i.test(detail)) {
+      throw new VideoSummaryError('LLM_FAILED', `模型服务繁忙（请求队列已满或网关过载），请稍后重试或更换模型/端点（HTTP ${s}）`);
     }
+    if (s === 429) throw new VideoSummaryError('LLM_FAILED', `请求过于频繁（限流），请稍后重试（HTTP 429）`);
+    if (s === 401 || s === 403) throw new VideoSummaryError('LLM_FAILED', `密钥无效或无权限，请在设置页检查 API Key（HTTP ${s}）`);
+    if (s === 402 || /balance|insufficient_quota|余额|欠费/i.test(detail)) throw new VideoSummaryError('LLM_FAILED', `账户余额不足，请充值或更换模型（HTTP ${s}）`);
+    if (s === 404) throw new VideoSummaryError('LLM_FAILED', '端点地址或模型不存在（HTTP 404）——检查地址是否以 /v1 结尾、模型名是否正确');
+    throw new VideoSummaryError('LLM_FAILED', `LLM 请求失败（HTTP ${s}）${clean ? `：${clean}` : ''}`);
   }
 
   async complete({ system, user }: Prompt): Promise<string> {
