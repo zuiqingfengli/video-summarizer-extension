@@ -1,4 +1,5 @@
 import type { CaptionTrack, KVStore, TranscriptResult } from './types';
+import { safeSet } from './storage-safe';
 
 // transcript 双级缓存：SW 内存 Map（热路径同步命中）+ storage.local 持久层。
 // 云端 ASR 转写一条长视频要跑几分钟且消耗额度——SW 被杀后内存 Map 丢失，若
@@ -32,8 +33,9 @@ export function putTranscript(k: string, t: TranscriptResult, storage?: KVStore)
   store.set(k, t);
   while (store.size > MAX) store.delete(store.keys().next().value!);
   // 写穿持久层；partial（残缺转写）不落盘——下次应重试拿全量而非命中残缺
+  // 走 safeSet：配额满时回收旧 transcript 后重试，仍失败则静默（不打断主流程）
   if (storage && !t.partial) {
-    storage.set({ [PERSIST + k]: { ...t, _cachedAt: Date.now() } }).catch(() => {});
+    void safeSet(storage, { [PERSIST + k]: { ...t, _cachedAt: Date.now() } });
   }
 }
 

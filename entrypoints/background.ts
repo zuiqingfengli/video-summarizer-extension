@@ -5,6 +5,8 @@ import { getSettings, saveSettings } from '../lib/settings';
 import { createProgressSender } from '../lib/progress';
 import { recordOutcome } from '../lib/diagnostics';
 import { MT, NANO_TARGET, type RuntimeMessage } from '../lib/messages';
+import { createSingleFlight } from '../lib/single-flight';
+import { requestIdentity } from '../lib/request-key';
 
 export default defineBackground(() => {
   // —— SW 自建续命（闹钟版）——
@@ -29,6 +31,15 @@ export default defineBackground(() => {
   // 会跑几十秒~几十分钟的消息类型——SW 保活覆盖其全程。
   // GET_QA_HISTORY 只是 storage 读（毫秒级），不该触发续命闹钟
   const LONG_OPS = new Set<string>([MT.SUMMARIZE, MT.MINDMAP, MT.GET_TRANSCRIPT, MT.ASK_VIDEO, MT.EXPORT, MT.SHARE]);
+
+  // 单飞去重：同一视频同一操作（requestIdentity 推导的身份）的并发请求复用同一
+  // Promise，防「两个标签页同时总结 / 用户连点」触发两次付费 LLM/ASR 调用。
+  // 结算后条目自动清除（失败可重试）。便宜/无副作用消息 identity=null 不参与。
+  const single = createSingleFlight<string>();
+  const dedup = <T>(msg: RuntimeMessage & { target?: string }, run: () => Promise<T>): Promise<T> => {
+    const key = requestIdentity(msg);
+    return key ? single(key, run) : run();
+  };
 
   // 线上消息是 unknown：运行时校验前按协议形状收窄，后续 switch 享受联合判别
   browser.runtime.onMessage.addListener((msg: unknown, _sender, sendResponse) => {
@@ -90,29 +101,29 @@ export default defineBackground(() => {
               // 会被新面板误收——页面侧按 reqId 丢弃不属于自己请求的流量
               info => browser.tabs.sendMessage(tabId, { type: MT.PROGRESS, reqId: m.reqId, ...info }).catch(() => {}));
             try {
-              sendResponse(await diagged(`sum.${m.source}`, handleSummarize(m, deps, sender?.report)));
+              sendResponse(await dedup(m, () => diagged(`sum.${m.source}`, handleSummarize(m, deps, sender?.report))));
             } finally {
               sender?.flush();
             }
             break;
           }
           case MT.ASK_VIDEO:
-            sendResponse(await diagged(`ask.${m.source}`, handleAsk(m, deps)));
+            sendResponse(await dedup(m, () => diagged(`ask.${m.source}`, handleAsk(m, deps))));
             break;
           case MT.GET_QA_HISTORY:
             sendResponse(await handleGetQaHistory(m, deps));
             break;
           case MT.GET_TRANSCRIPT:
-            sendResponse(await diagged(`tr.${m.source}`, handleGetTranscript(m, deps)));
+            sendResponse(await dedup(m, () => diagged(`tr.${m.source}`, handleGetTranscript(m, deps))));
             break;
           case MT.MINDMAP:
-            sendResponse(await diagged(`mm.${m.source}`, handleMindmap(m, deps)));
+            sendResponse(await dedup(m, () => diagged(`mm.${m.source}`, handleMindmap(m, deps))));
             break;
           case MT.EXPORT:
             sendResponse(await handleExport(m, deps));
             break;
           case MT.SHARE:
-            sendResponse(await diagged('share', handleShare(m, deps)));
+            sendResponse(await dedup(m, () => diagged('share', handleShare(m, deps))));
             break;
           case MT.GET_SETTINGS:
             sendResponse({ ok: true, settings: await getSettings() });

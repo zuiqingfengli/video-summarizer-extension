@@ -75,6 +75,7 @@
   "srcBili": { "message": "Bilibili" },
   "btnDelete": { "message": "Delete" },
   "errEndpoint": { "message": "Endpoint is not a valid http(s) URL" },
+  "errInsecureEndpoint": { "message": "Remote endpoints must use https (http is only allowed for loopback, e.g. local Ollama at http://localhost:11434)" },
   "errSave": { "message": "Save failed" },
   "saved": { "message": "Saved" },
   "warnPerm": { "message": " (endpoint permission not granted; BYOK may fail)" },

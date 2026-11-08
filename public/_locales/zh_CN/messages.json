@@ -75,6 +75,7 @@
   "srcBili": { "message": "B站" },
   "btnDelete": { "message": "删除" },
   "errEndpoint": { "message": "Endpoint 不是有效的 http(s) URL" },
+  "errInsecureEndpoint": { "message": "远程端点必须用 https（http 仅允许本机回环，如 http://localhost:11434 的本地 Ollama）" },
   "errSave": { "message": "保存失败" },
   "saved": { "message": "已保存" },
   "warnPerm": { "message": "（endpoint 权限未授予，BYOK 请求可能失败）" },

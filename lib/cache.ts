@@ -1,5 +1,6 @@
 import { browser } from 'wxt/browser';
 import type { KVStore, Summary } from './types';
+import { safeSet } from './storage-safe';
 
 // prefix 区分数据类型：sum=总结、mm=思维导图——同视频同 provider 下导图不串总结缓存。
 // salt 附在 lang 段尾部以 '~' 分隔（取值只允许 \w-，不进新 ':' 段——
@@ -37,7 +38,10 @@ const EVICT_MIN_INTERVAL = 60_000;
 const lastEvictAt = new WeakMap<object, number>();
 
 export async function setCached<T extends object>(key: string, s: T, storage: KVStore = browser.storage.local) {
-  await storage.set({ [key]: { ...s, _cachedAt: Date.now() } });
+  // 配额自愈：写入失败（QUOTA）先回收可再生成数据再重试；仍失败则放弃缓存但不抛——
+  // 缓存落盘失败不该把已成功的总结变成报错
+  const ok = await safeSet(storage, { [key]: { ...s, _cachedAt: Date.now() } });
+  if (!ok) return;
   const now = Date.now();
   if (now - (lastEvictAt.get(storage) ?? 0) >= EVICT_MIN_INTERVAL) {
     lastEvictAt.set(storage, now);

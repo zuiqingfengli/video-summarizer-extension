@@ -42,9 +42,7 @@ export default defineContentScript({
     // 显式选轨是用户唯一的逃生通道；cid 解析沿用 getPayload 的同套身份
     const getTracks = async (): Promise<CaptionTrack[]> => {
       if (isYoutube) {
-        const pr = await probePage<any>(
-          'document.querySelector("#movie_player")?.getPlayerResponse?.() ?? window.ytInitialPlayerResponse'
-        );
+        const pr = await probePage<any>('youtubePlayerResponse');
         return getCaptionTracks(pr);
       }
       try {
@@ -68,10 +66,8 @@ export default defineContentScript({
     const getPayload = async (pickedTrack?: CaptionTrack): Promise<(VideoRef & { tracks?: CaptionTrack[] }) | null> => {
       if (isYoutube) {
         const videoId = new URLSearchParams(location.search).get('v') ?? '';
-        let pr = await probePage<any>(
-          // getPlayerResponse 始终反映当前播放器实例（SPA 换视频后全局变量可能仍是旧视频的）
-          'document.querySelector("#movie_player")?.getPlayerResponse?.() ?? window.ytInitialPlayerResponse'
-        );
+        // getPlayerResponse 始终反映当前播放器实例（SPA 换视频后全局变量可能仍是旧视频的）
+        let pr = await probePage<any>('youtubePlayerResponse');
         let htmlCache = '';
         // 双重保险：以 URL videoId 为准校验，旧播放器数据/错误响应一律丢弃重取
         if (pr?.videoDetails?.videoId !== videoId) {
@@ -114,7 +110,7 @@ export default defineContentScript({
           pageHtml: document.documentElement.innerHTML,
           fetchPageHtml: async () =>
             htmlCache ||= await fetch(location.href).then(r => r.text()).catch(() => ''),
-          probeValue: expr => probePage(expr),
+          probeValue: name => probePage(name),
           timedtextUrls,
           borrowPlayerCaptions,
           buildTag: `b${__BUILD_TS__}`,
@@ -131,7 +127,7 @@ export default defineContentScript({
       // bilibili：__INITIAL_STATE__.videoData.pages[p-1].cid 是多 P 视频的正确 cid
       const videoId = extractBvid(location.href) ?? '';
       const urlP = Number(new URLSearchParams(location.search).get('p')) || 1; // ?p=abc/缺失 → 1
-      let init = await probePage<any>('window.__INITIAL_STATE__');
+      let init = await probePage<any>('bilibiliInitialState');
       // SPA 换视频后 __INITIAL_STATE__ 可能残留旧视频数据（B站路由不更新它）——
       // bvid 与 URL 对不上即脏数据，从服务端渲染的当前页 HTML 重新提取；
       // 仍不匹配则置空，cid 交给 SW 用 view API 兜底解析（避免拿错视频字幕）
@@ -148,11 +144,7 @@ export default defineContentScript({
       let pFromDom = false;
       const hasUrlP = new URLSearchParams(location.search).has('p');
       if (pages.length > 1 && !hasUrlP) {
-        const domP = Number(await probePage<any>(
-          `(()=>{const cur=document.querySelector('#multi_page .cur-page,#multi_page li.on,#multi_page li.cur');
-          if(!cur)return 0;const list=Array.from(document.querySelectorAll('#multi_page li'));
-          const i=list.indexOf(cur);return i>=0?i+1:0})()`
-        ));
+        const domP = Number(await probePage<any>('bilibiliMultiPageCurrent'));
         if (domP >= 1 && domP <= pages.length) { p = domP; pFromDom = true; }
       }
       const cid = pages[p - 1]?.cid ?? init?.videoData?.cid;

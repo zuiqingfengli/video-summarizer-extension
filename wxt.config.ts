@@ -13,7 +13,9 @@ export default defineConfig({
     // script 的 setInterval，标签页切后台后被 Chrome 密集节流（≥1min/次）会断流；
     // 闹钟由浏览器调度，不受页面节流影响。offscreen：Gemini Nano 的 Prompt API
     // 需要文档上下文，SW 里没有 window，借 offscreen 文档跑
-    permissions: ['storage', 'offscreen', 'alarms'],
+    // unlimitedStorage：总结/字幕/问答缓存与 transcript 持久层会累积较多文本，
+    // 默认 10MB 配额易写爆；申请后配额随磁盘放大（Chrome 不弹权限提示）
+    permissions: ['storage', 'unlimitedStorage', 'offscreen', 'alarms'],
     host_permissions: [
       '*://*.youtube.com/*',
       '*://*.bilibili.com/*',

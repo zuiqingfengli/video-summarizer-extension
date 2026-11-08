@@ -1,5 +1,5 @@
 import { browser } from 'wxt/browser';
-import { DEFAULT_SETTINGS, endpointOrigin, ensureEndpointPermission } from '../../lib/settings';
+import { DEFAULT_SETTINGS, ensureEndpointPermission, validateEndpoint } from '../../lib/settings';
 import { testAsrEndpoint } from '../../lib/asr/bilibili';
 import { testChatEndpoint } from '../../lib/llm/openai-compat';
 import { deleteHistoryEntry, listHistory } from '../../lib/history';
@@ -16,6 +16,14 @@ document.querySelectorAll<HTMLElement>('[data-i18n]').forEach(el => {
 });
 
 const $ = <T extends HTMLElement = HTMLInputElement>(id: string) => document.getElementById(id) as T;
+
+// 端点校验：返回错误文案（null 表示合法）。http 远程被拒（防密钥明文外泄），
+// 本机回环（本地 Ollama）放行；非 http(s) 报通用错误。
+function endpointError(endpoint: string): string | null {
+  const v = validateEndpoint(endpoint);
+  if (v.ok) return null;
+  return v.reason === 'insecure' ? t('errInsecureEndpoint') : t('errEndpoint');
+}
 
 const statusEl = $('status');
 let statusTimer: ReturnType<typeof setTimeout> | undefined;
@@ -70,7 +78,8 @@ $('asrTest').addEventListener('click', async () => {
     const asrApiKey = $('asrApiKey').value.trim();
     const asrModel = $('asrModel').value.trim();
     if (!asrEndpoint || !asrApiKey) throw new Error(t('asrTestNeedCfg'));
-    if (!endpointOrigin(asrEndpoint)) throw new Error(t('errEndpoint'));
+    const asrErr = endpointError(asrEndpoint);
+    if (asrErr) throw new Error(asrErr);
     // host 权限申请要在用户手势里——此处就是
     await ensureEndpointPermission(asrEndpoint);
     out.textContent = await testAsrEndpoint({ asrEndpoint, asrApiKey, asrModel });
@@ -95,7 +104,8 @@ $('llmTest').addEventListener('click', async () => {
     const apiKey = $('apiKey').value.trim();
     const model = $('model').value.trim();
     if (!endpoint || !apiKey || !model) throw new Error(t('asrTestNeedCfg'));
-    if (!endpointOrigin(endpoint)) throw new Error(t('errEndpoint'));
+    const epErr = endpointError(endpoint);
+    if (epErr) throw new Error(epErr);
     await ensureEndpointPermission(endpoint);
     out.textContent = await testChatEndpoint({ endpoint, apiKey, model });
     out.style.color = 'var(--ok)';
@@ -123,13 +133,13 @@ $('save').addEventListener('click', async () => {
     asrApiKey: $('asrApiKey').value.trim(),
     asrModel: $('asrModel').value.trim(),
   };
-  if (settings.endpoint && !endpointOrigin(settings.endpoint)) {
-    showStatus(t('errEndpoint'), '#d97706');
-    return;
+  if (settings.endpoint) {
+    const err = endpointError(settings.endpoint);
+    if (err) { showStatus(err, '#d97706'); return; }
   }
-  if (settings.asrEnabled && settings.asrEndpoint && !endpointOrigin(settings.asrEndpoint)) {
-    showStatus(t('errEndpoint'), '#d97706');
-    return;
+  if (settings.asrEnabled && settings.asrEndpoint) {
+    const err = endpointError(settings.asrEndpoint);
+    if (err) { showStatus(err, '#d97706'); return; }
   }
   btn.disabled = true;
   try {

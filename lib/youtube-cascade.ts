@@ -3,6 +3,7 @@ import {
   type CaptionTrack, getCaptionTracks, pickTrack,
   parseJson3, json3Url, getTranscriptParams, parseGetTranscript, parseTimedXml,
 } from './extractors/youtube';
+import type { ProbeName } from './page-probe';
 
 // YouTube 字幕四级级联（从 content.ts 抽出以可单测）：
 // ① timedtext 同源直抓  ② Innertube get_transcript
@@ -12,7 +13,7 @@ export interface YoutubeCascadeDeps {
   fetch: typeof fetch;
   pageHtml: string;                       // document.documentElement.innerHTML
   fetchPageHtml: () => Promise<string>;   // fetch(location.href).text()，懒加载
-  probeValue: (expr: string) => Promise<any>;
+  probeValue: (name: ProbeName) => Promise<any>;
   timedtextUrls: () => string[];          // 资源计时里的 timedtext URL
   // 借播放器字幕：先查已截获响应体；没有则触发播放器切轨加载并等待，
   // 返回 {body} 或 {url}（body 优先——零额外请求，url 重抓可能 429）
@@ -70,9 +71,9 @@ export async function fetchYoutubeCaptions(
     clientVer ||= cfgRe('INNERTUBE_CLIENT_VERSION', htmlCache);
     cfgSrc = 'fetch';
   } else cfgSrc = 'dom';
-  apiKey ??= await probeValue("window.ytcfg?.get?.('INNERTUBE_API_KEY') ?? window.ytcfg?.data_?.INNERTUBE_API_KEY ?? null") ?? undefined;
+  apiKey ??= await probeValue('ytcfgApiKey') ?? undefined;
   if (apiKey && cfgSrc === 'fetch') cfgSrc = 'probe';
-  clientVer ??= await probeValue("window.ytcfg?.get?.('INNERTUBE_CLIENT_VERSION') ?? window.ytcfg?.data_?.INNERTUBE_CLIENT_VERSION ?? null") ?? undefined;
+  clientVer ??= await probeValue('ytcfgClientVersion') ?? undefined;
   if (!apiKey) cfgSrc = 'none';
 
   // ① timedtext

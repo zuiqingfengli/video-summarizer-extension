@@ -47,6 +47,21 @@ export function endpointOrigin(endpoint: string): string | null {
     return `${u.protocol}//${u.hostname}`;
   } catch { return null; }
 }
+// 端点合法性：仅 http(s)；http 只允许本机回环（本地 Ollama 等）——远程明文 http
+// 会把 API Key 与字幕明文发到网络上，直接拒绝。返回原因供 UI 精准提示。
+const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '[::1]']);
+function isLoopbackHost(host: string): boolean {
+  const h = host.toLowerCase();
+  return LOOPBACK_HOSTS.has(h) || h.endsWith('.localhost');
+}
+export type EndpointCheck = { ok: true } | { ok: false; reason: 'scheme' | 'insecure' };
+export function validateEndpoint(endpoint: string): EndpointCheck {
+  let u: URL;
+  try { u = new URL(String(endpoint ?? '').trim()); } catch { return { ok: false, reason: 'scheme' }; }
+  if (u.protocol !== 'http:' && u.protocol !== 'https:') return { ok: false, reason: 'scheme' };
+  if (u.protocol === 'http:' && !isLoopbackHost(u.hostname)) return { ok: false, reason: 'insecure' };
+  return { ok: true };
+}
 // 注意：permissions.request 必须在用户手势上下文（options 页点击）中调用，
 // 在 service worker 中调用会被 Chrome 拒绝——调用方约束见 options 页保存逻辑。
 export async function ensureEndpointPermission(
@@ -55,6 +70,9 @@ export async function ensureEndpointPermission(
 ): Promise<boolean> {
   const origin = endpointOrigin(endpoint);
   if (!origin || !perms) return false;
+  // 非法 / 不安全的端点不申请 host 权限：没有权限，后续 SW 直连也会被拦，
+  // 从源头阻止向明文远程端点发请求
+  if (!validateEndpoint(endpoint).ok) return false;
   try {
     const perm = { origins: [`${origin}/*`] };
     if (await perms.contains(perm)) return true;
