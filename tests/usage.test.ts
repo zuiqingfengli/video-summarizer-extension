@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
-  dayKey, estimateTokens, applyUsage, decodeUsage, loadUsage, recordUsage, usageTotals, USAGE_KEY,
+  dayKey, estimateTokens, applyUsage, decodeUsage, loadUsage, recordUsage, usageTotals, usageToCsv, USAGE_KEY,
 } from '../lib/usage';
 import { fakeStorage } from './fakes';
 
@@ -86,5 +86,25 @@ describe('usageTotals', () => {
     expect(week.calls).toBe(5);
     expect(week.estTokens).toBe(9);
     expect(usageTotals(state, undefined, now).calls).toBe(10);
+  });
+});
+
+describe('usageToCsv', () => {
+  it('empty -> header only', () => {
+    expect(usageToCsv({ version: 1, days: {} })).toBe('date,calls,inChars,outChars,estTokens');
+  });
+
+  it('rows sorted by date, calls summed across kinds', () => {
+    const st = {
+      version: 1 as const,
+      days: {
+        '2026-01-02': { count: { summarize: 1, mindmap: 0, ask: 1, share: 0 }, inChars: 20, outChars: 10, estTokens: 8 },
+        '2026-01-01': { count: { summarize: 2, mindmap: 0, ask: 0, share: 0 }, inChars: 5, outChars: 5, estTokens: 3 },
+      },
+    };
+    const lines = usageToCsv(st).split('\n');
+    expect(lines[0]).toBe('date,calls,inChars,outChars,estTokens');
+    expect(lines[1]).toBe('2026-01-01,2,5,5,3');
+    expect(lines[2]).toBe('2026-01-02,2,20,10,8');
   });
 });

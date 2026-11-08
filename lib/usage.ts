@@ -124,3 +124,16 @@ export function usageTotals(state: UsageState, sinceDays?: number, now = Date.no
   }
   return totals;
 }
+
+// 用量导出为 CSV（日期升序；数值/日期字段，无注入风险）。空状态仅返回表头。
+export function usageToCsv(state: UsageState): string {
+  const header = 'date,calls,inChars,outChars,estTokens';
+  const rows = Object.keys(state.days)
+    .sort()
+    .map((k) => {
+      const d = state.days[k];
+      const calls = USAGE_KINDS.reduce((n, kind) => n + (d.count?.[kind] ?? 0), 0);
+      return `${k},${calls},${d.inChars ?? 0},${d.outChars ?? 0},${d.estTokens ?? 0}`;
+    });
+  return [header, ...rows].join('\n');
+}

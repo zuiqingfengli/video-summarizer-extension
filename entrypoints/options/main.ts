@@ -5,7 +5,7 @@ import { testChatEndpoint } from '../../lib/llm/openai-compat';
 import { deleteHistoryEntry, listHistory } from '../../lib/history';
 import { clearDiag, loadDiag } from '../../lib/diagnostics';
 import { loadHealth, platformHealths, worstStatus } from '../../lib/platform-health';
-import { loadUsage, usageTotals } from '../../lib/usage';
+import { loadUsage, usageTotals, usageToCsv, dayKey, type UsageState } from '../../lib/usage';
 import { t } from '../../lib/i18n';
 import { MT } from '../../lib/messages';
 import type { Settings } from '../../lib/types';
@@ -457,6 +457,19 @@ $('diagClear').addEventListener('click', async () => {
   showStatus(t('diagCleared'));
 });
 
+// 把用量数据下载为 CSV（仅本地生成 Blob，不联网）
+function downloadUsageCsv(state: UsageState) {
+  const blob = new Blob([usageToCsv(state)], { type: 'text/csv;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `video-summarizer-usage-${dayKey(Date.now())}.csv`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+}
+
 // 用量看板：今日 / 近 7 天调用次数与估算 token（纯 textContent，估算值仅供参考）
 async function renderUsage() {
   const box = $('usage');
@@ -495,6 +508,20 @@ async function renderUsage() {
     note.className = 'hint';
     note.textContent = t('usageNote');
     box.appendChild(note);
+    const exp = document.createElement('button');
+    exp.type = 'button';
+    exp.className = 'ghost';
+    exp.style.marginTop = '6px';
+    exp.textContent = t('usageExportBtn');
+    exp.addEventListener('click', async () => {
+      try {
+        downloadUsageCsv(await loadUsage(browser.storage.local));
+        showStatus(t('usageExported'));
+      } catch {
+        showStatus(t('usageExportFail'), '#dc2626');
+      }
+    });
+    box.appendChild(exp);
   } catch {
     box.textContent = t('usageEmpty');
   }

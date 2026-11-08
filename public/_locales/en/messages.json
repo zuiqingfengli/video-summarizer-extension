@@ -136,5 +136,8 @@
   "usageToday": { "message": "Today: $1 calls · est ≈ $2 tokens", "placeholders": { "a": { "content": "$1" }, "b": { "content": "$2" } } },
   "usage7d": { "message": "Last 7 days: $1 calls · est ≈ $2 tokens", "placeholders": { "a": { "content": "$1" }, "b": { "content": "$2" } } },
   "usageByKind": { "message": "Breakdown (7d): summary $1 · Q&A $2 · mindmap $3 · share $4", "placeholders": { "a": { "content": "$1" }, "b": { "content": "$2" }, "c": { "content": "$3" }, "d": { "content": "$4" } } },
-  "usageNote": { "message": "Tokens are estimated from character counts; actual billing follows your provider. Clearing cache does not reset usage." }
+  "usageNote": { "message": "Tokens are estimated from character counts; actual billing follows your provider. Clearing cache does not reset usage." },
+  "usageExportBtn": { "message": "Export CSV" },
+  "usageExported": { "message": "Usage CSV exported" },
+  "usageExportFail": { "message": "Export failed" }
 }
