@@ -4,6 +4,7 @@ import {
   parseJson3, json3Url, getTranscriptParams, parseGetTranscript, parseTimedXml,
 } from './extractors/youtube';
 import type { ProbeName } from './page-probe';
+import { DEFAULT_YT_CLIENTS, orderClients, type YtClient } from './platform-config';
 
 // 字幕命中层级——平台漂移监测用：tt/gt/pot/pot-captured 为页面内四路，droid/ios/mweb 为客户端轮换
 export type YoutubeRoute = 'tt' | 'gt' | 'pot' | 'pot-captured' | 'droid' | 'ios' | 'mweb' | 'none';
@@ -22,6 +23,9 @@ export interface YoutubeCascadeDeps {
   // 返回 {body} 或 {url}（body 优先——零额外请求，url 重抓可能 429）
   borrowPlayerCaptions: () => Promise<{ body?: string; url?: string }>;
   buildTag: string;
+  // 客户端轮换清单与「上次可用客户端」——由调用方从 storage 载入（可远程覆盖 + 自愈优先）
+  clients?: YtClient[];
+  lastGoodTag?: string | null;
 }
 
 export interface YoutubeCascadeResult {
@@ -30,12 +34,6 @@ export interface YoutubeCascadeResult {
   capFetchError: string;
   route: YoutubeRoute;
 }
-
-const INNERTUBE_CLIENTS = [
-  { tag: 'droid', name: 'ANDROID', ver: '20.10.38', id: '3', extra: { androidSdkVersion: 34 } },
-  { tag: 'ios', name: 'IOS', ver: '20.10.4', id: '5', extra: { deviceModel: 'iPhone16,2' } },
-  { tag: 'mweb', name: 'MWEB', ver: '2.20250311.03.00', id: '2', extra: {} },
-];
 
 export async function fetchYoutubeCaptions(
   videoId: string, pr: any, lang: string | undefined, deps: YoutubeCascadeDeps,
@@ -125,7 +123,7 @@ export async function fetchYoutubeCaptions(
 
   // ④ Innertube 客户端轮换（X-YouTube-Client-Name 用数字 id）
   if (!segments.length && apiKey) {
-    for (const c of INNERTUBE_CLIENTS) {
+    for (const c of orderClients(deps.clients ?? DEFAULT_YT_CLIENTS, deps.lastGoodTag)) {
       const apr = await doFetch(`https://www.youtube.com/youtubei/v1/player?key=${apiKey}`, {
         method: 'POST',
         headers: {

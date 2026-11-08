@@ -5,6 +5,7 @@ import { extractBvid } from '../lib/extractors/bilibili';
 import { extractJsonObject, getCaptionTracks, type CaptionTrack } from '../lib/extractors/youtube';
 import type { VideoRef } from '../lib/types';
 import { fetchYoutubeCaptions } from '../lib/youtube-cascade';
+import { loadYtClients, loadLastGoodClient, recordLastGoodClient } from '../lib/platform-config';
 import { SummaryPanel } from '../lib/panel/panel';
 import { MT, type TabMessage } from '../lib/messages';
 
@@ -105,6 +106,10 @@ export default defineContentScript({
           }
           return got ? { body: got.body } : { url: potUrl };
         };
+        const [ytClients, lastGoodTag] = await Promise.all([
+          loadYtClients(browser.storage.local),
+          loadLastGoodClient(browser.storage.local),
+        ]);
         const { segments, track, capFetchError, route } = await fetchYoutubeCaptions(videoId, pr, lang, {
           fetch,
           pageHtml: document.documentElement.innerHTML,
@@ -114,7 +119,13 @@ export default defineContentScript({
           timedtextUrls,
           borrowPlayerCaptions,
           buildTag: `b${__BUILD_TS__}`,
+          clients: ytClients,
+          lastGoodTag,
         }, pickedTrack);
+        // 自愈：记住本次成功的客户端，下次优先复用（失败的仍在后续轮换里自动跳过失败项）
+        if (route === 'droid' || route === 'ios' || route === 'mweb') {
+          void recordLastGoodClient(browser.storage.local, route);
+        }
         // 上面一串 await 期间用户可能已 SPA 切到下一个视频——重读 URL 校验，
         // 漂移则弃（面板侧 alive() 也会拦，这里是把混合身份的 payload 挡在源头）
         if (new URLSearchParams(location.search).get('v') !== videoId) return null;

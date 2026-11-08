@@ -210,4 +210,25 @@ describe('fetchYoutubeCaptions cascade', () => {
     expect(r.track).toBeNull();
     expect(r.segments).toEqual([]);
   });
+
+  it('自定义客户端清单生效，lastGood 客户端优先尝试', async () => {
+    const clients = [
+      { tag: 'x1', name: 'ANDROID', ver: '1.1', id: '3', extra: {} },
+      { tag: 'x2', name: 'IOS', ver: '2.2', id: '5', extra: {} },
+    ];
+    const droidPr = { captions: { playerCaptionsTracklistRenderer: { captionTracks: [{ baseUrl: 'https://t/x', languageCode: 'en' }] } } };
+    const playerCalls: any[] = [];
+    const f = vi.fn(async (u: any, o: any) => {
+      const us = String(u);
+      if (us.includes('timedtext')) return res(true, '');
+      if (us.includes('/player?')) { playerCalls.push(o); return res(true, droidPr); }
+      if (us === 'https://t/x?fmt=json3') return res(true, json3Body);
+      return res(false, '', 404);
+    });
+    const r = await fetchYoutubeCaptions('V', pr(), 'en', deps({ fetch: f as any, clients, lastGoodTag: 'x2' }));
+    expect(r.segments).toHaveLength(1);
+    expect(r.route).toBe('x2');
+    // lastGood=x2 应排在首位，首个 /player 请求用其 client 版本
+    expect(playerCalls[0].headers['X-YouTube-Client-Version']).toBe('2.2');
+  });
 });
