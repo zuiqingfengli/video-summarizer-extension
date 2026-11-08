@@ -21,6 +21,16 @@ describe('plainizeMarkdown 纯文本化', () => {
   it('纯文本不变', () => {
     expect(plainizeMarkdown('普通一句话，没有标记。')).toBe('普通一句话，没有标记。');
   });
+  it('真实回答样本：末尾带空格/全角冒号/嵌套的粗体都要去干净', () => {
+    expect(plainizeMarkdown('**总结： **\n正文')).toBe('总结：\n正文');
+    expect(plainizeMarkdown('**信心宣言**：他相信')).toBe('信心宣言：他相信');
+    expect(plainizeMarkdown('* **背景： ** Tim 提出')).toBe('• 背景： Tim 提出');
+    expect(
+      plainizeMarkdown('**1. 关于“对赌”逻辑（实质是投入产出比 ROI 的赌注）： **'),
+    ).toBe('1. 关于“对赌”逻辑（实质是投入产出比 ROI 的赌注）：');
+    expect(plainizeMarkdown('我的 **ROI 始终是能正的**。')).toBe('我的 ROI 始终是能正的。');
+    expect(plainizeMarkdown('**“我赌的是我的内容**，只要裂变')).toBe('“我赌的是我的内容，只要裂变');
+  });
   it('空串安全', () => {
     expect(plainizeMarkdown('')).toBe('');
   });
