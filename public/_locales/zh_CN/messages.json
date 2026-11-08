@@ -130,5 +130,11 @@
   "btnCopyDiag": { "message": "复制诊断" },
   "btnDismiss": { "message": "关闭" },
   "diagCopied": { "message": "诊断已复制到剪贴板" },
-  "diagCopyFail": { "message": "复制失败" }
+  "diagCopyFail": { "message": "复制失败" },
+  "optUsage": { "message": "用量统计" },
+  "usageEmpty": { "message": "暂无用量记录（生成总结 / 问答 / 导图后开始统计）" },
+  "usageToday": { "message": "今日：$1 次调用 · 估 ≈ $2 tokens", "placeholders": { "a": { "content": "$1" }, "b": { "content": "$2" } } },
+  "usage7d": { "message": "近 7 天：$1 次 · 估 ≈ $2 tokens", "placeholders": { "a": { "content": "$1" }, "b": { "content": "$2" } } },
+  "usageByKind": { "message": "其中（近 7 天）：总结 $1 · 问答 $2 · 导图 $3 · 分享 $4", "placeholders": { "a": { "content": "$1" }, "b": { "content": "$2" }, "c": { "content": "$3" }, "d": { "content": "$4" } } },
+  "usageNote": { "message": "token 为按字符量估算，仅供参考；实际计费以服务商账单为准。清缓存不会清除用量。" }
 }

@@ -22,6 +22,7 @@ import { recordHealth } from './platform-health';
 import { embedTextsBatched } from './llm/embeddings';
 import { chunkSegmentsForEmbedding, selectContextByEmbedding } from './summarize/embed-retrieval';
 import { safeSet } from './storage-safe';
+import { recordUsage, estimateTokens } from './usage';
 
 export interface SummarizeRequest extends VideoRef {
   regenerate?: boolean;
@@ -281,6 +282,14 @@ export async function handleSummarize(req: SummarizeRequest, deps?: Partial<Deps
         }, d.storage))
         .catch(() => {});
     }
+    // 用量统计（估算）：真实计费以服务商账单为准；统计失败不影响结果
+    await recordUsage(d.storage, {
+      at: Date.now(), kind: 'summarize', source: req.source,
+      provider: provider.id, model: writeId.model,
+      inChars: transcript.segments.reduce((n, s) => n + s.text.length, 0) + (settings.customPrompt?.length ?? 0),
+      outChars: JSON.stringify(summary).length,
+      estTokens: estimateTokens(formatSegments(transcript.segments)) + estimateTokens(JSON.stringify(summary)),
+    });
     // transcript.title 是服务端返回的标题（B站为 player/v2 数据）——若真拿错视频会暴露；
     // 为空时退回请求携带的页面标题
     // 附带字幕归属视频标题——若与页面标题不符说明拿错视频/分P，一眼可诊断
@@ -358,6 +367,13 @@ export async function handleAsk(req: AskRequest, deps?: Partial<Deps>): Promise<
     // QA 历史持久化（仅成功回答）：面板重开可回放——竞品拿来当卖点，成本一行
     // 必须 await：sendResponse 后 SW 可能被挂起，游离 promise 里的写入会丢
     await appendQaHistory(d.storage, qaKey, req.question.trim(), answer, sources);
+    await recordUsage(d.storage, {
+      at: Date.now(), kind: 'ask', source: req.source,
+      provider: provider.id,
+      inChars: context.length + req.question.length,
+      outChars: answer.length,
+      estTokens: estimateTokens(context) + estimateTokens(answer),
+    });
     return { ok: true, answer, sources };
   } catch (e: any) {
     return errorResult(e);
@@ -577,6 +593,12 @@ export async function handleMindmap(req: MindmapRequest, deps?: Partial<Deps>): 
         }, d.storage))
         .catch(() => {});
     }
+    await recordUsage(d.storage, {
+      at: Date.now(), kind: 'mindmap', source: req.source,
+      provider: provider.id, model: writeId.model,
+      inChars: context.length, outChars: JSON.stringify(mindmap).length,
+      estTokens: estimateTokens(context) + estimateTokens(JSON.stringify(mindmap)),
+    });
     return { ok: true, mindmap };
   } catch (e: any) {
     return errorResult(e);

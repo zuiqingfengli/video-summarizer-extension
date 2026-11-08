@@ -130,5 +130,11 @@
   "btnCopyDiag": { "message": "Copy diagnostics" },
   "btnDismiss": { "message": "Dismiss" },
   "diagCopied": { "message": "Diagnostics copied to clipboard" },
-  "diagCopyFail": { "message": "Copy failed" }
+  "diagCopyFail": { "message": "Copy failed" },
+  "optUsage": { "message": "Usage" },
+  "usageEmpty": { "message": "No usage yet (tracked after summary / Q&A / mindmap)" },
+  "usageToday": { "message": "Today: $1 calls · est ≈ $2 tokens", "placeholders": { "a": { "content": "$1" }, "b": { "content": "$2" } } },
+  "usage7d": { "message": "Last 7 days: $1 calls · est ≈ $2 tokens", "placeholders": { "a": { "content": "$1" }, "b": { "content": "$2" } } },
+  "usageByKind": { "message": "Breakdown (7d): summary $1 · Q&A $2 · mindmap $3 · share $4", "placeholders": { "a": { "content": "$1" }, "b": { "content": "$2" }, "c": { "content": "$3" }, "d": { "content": "$4" } } },
+  "usageNote": { "message": "Tokens are estimated from character counts; actual billing follows your provider. Clearing cache does not reset usage." }
 }

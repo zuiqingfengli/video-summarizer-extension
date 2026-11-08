@@ -5,6 +5,7 @@ import { testChatEndpoint } from '../../lib/llm/openai-compat';
 import { deleteHistoryEntry, listHistory } from '../../lib/history';
 import { clearDiag, loadDiag } from '../../lib/diagnostics';
 import { loadHealth, platformHealths, worstStatus } from '../../lib/platform-health';
+import { loadUsage, usageTotals } from '../../lib/usage';
 import { t } from '../../lib/i18n';
 import { MT } from '../../lib/messages';
 import type { Settings } from '../../lib/types';
@@ -456,6 +457,50 @@ $('diagClear').addEventListener('click', async () => {
   showStatus(t('diagCleared'));
 });
 
+// 用量看板：今日 / 近 7 天调用次数与估算 token（纯 textContent，估算值仅供参考）
+async function renderUsage() {
+  const box = $('usage');
+  try {
+    const st = await loadUsage(browser.storage.local);
+    const today = usageTotals(st, 1);
+    const week = usageTotals(st, 7);
+    box.textContent = '';
+    if (!today.calls && !week.calls) {
+      const p = document.createElement('p');
+      p.className = 'empty';
+      p.textContent = t('usageEmpty');
+      box.appendChild(p);
+      const note = document.createElement('p');
+      note.className = 'hint';
+      note.textContent = t('usageNote');
+      box.appendChild(note);
+      return;
+    }
+    const lines = [
+      t('usageToday', [String(today.calls), String(today.estTokens)]),
+      t('usage7d', [String(week.calls), String(week.estTokens)]),
+      t('usageByKind', [String(week.byKind.summarize), String(week.byKind.ask), String(week.byKind.mindmap), String(week.byKind.share)]),
+    ];
+    for (const text of lines) {
+      const row = document.createElement('div');
+      row.className = 'drow';
+      const lp = document.createElement('span');
+      lp.className = 'dpath';
+      lp.style.minWidth = '0';
+      lp.textContent = text;
+      row.appendChild(lp);
+      box.appendChild(row);
+    }
+    const note = document.createElement('p');
+    note.className = 'hint';
+    note.textContent = t('usageNote');
+    box.appendChild(note);
+  } catch {
+    box.textContent = t('usageEmpty');
+  }
+}
+
 void load();
 void renderHistory();
 void renderDiag();
+void renderUsage();
