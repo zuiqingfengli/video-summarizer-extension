@@ -60,6 +60,7 @@ describe('fetchYoutubeCaptions cascade', () => {
     expect(f).toHaveBeenCalledTimes(1);
     expect(String(f.mock.calls[0][0])).toContain('fmt=json3');
     expect(r.track).toEqual(track);
+    expect(r.route).toBe('tt');
   });
 
   it('tt 空 body → ② get_transcript 成功', async () => {
@@ -69,6 +70,7 @@ describe('fetchYoutubeCaptions cascade', () => {
     expect(r.segments[0]?.text).toBe('gtline');
     expect(String(f.mock.calls[1][0])).toContain('get_transcript');
     expect(r.capFetchError).toContain('tt:empty');
+    expect(r.route).toBe('gt');
   });
 
   it('gt 无 params → ③ 截获响应体（srv3 XML）', async () => {
@@ -80,6 +82,7 @@ describe('fetchYoutubeCaptions cascade', () => {
     expect(r.segments).toEqual([{ start: 0.5, duration: 1, text: 'hi' }]);
     expect(f).toHaveBeenCalledTimes(1); // 截获路径零额外请求
     expect(r.capFetchError).toContain('gt:no-params/key:dom');
+    expect(r.route).toBe('pot-captured');
   });
 
   it('③ 截获 body 是 json3 也解析', async () => {
@@ -126,6 +129,7 @@ describe('fetchYoutubeCaptions cascade', () => {
     expect(r.segments).toHaveLength(1);
     expect(r.track?.kind).toBe('asr');
     expect(r.capFetchError).not.toContain('droid:');
+    expect(r.route).toBe('droid');
   });
 
   it('全路失败 → 汇总诊断标记', async () => {
@@ -141,6 +145,7 @@ describe('fetchYoutubeCaptions cascade', () => {
     expect(r.capFetchError).toContain('pot:no-url');
     expect(r.capFetchError).toContain('droid:req-fail');
     expect(r.capFetchError).toContain('mweb:req-fail');
+    expect(r.route).toBe('none');
   });
 
   it('客户端有响应但无轨 → STATUS-no-caps 标记', async () => {

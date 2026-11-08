@@ -138,7 +138,7 @@ export default defineBackground(() => {
             // 跨视频数量治理由 appendQaHistory 自带上限负责
             const all = await browser.storage.local.get(null);
             const keys = Object.keys(all).filter(k =>
-              k.startsWith('sum:') || k.startsWith('mm:') || k.startsWith('tr:') || k === 'idx:history');
+              k.startsWith('sum:') || k.startsWith('mm:') || k.startsWith('tr:') || k === 'idx:history' || k === 'health:v1');
             if (keys.length) await browser.storage.local.remove(keys);
             sendResponse({ ok: true, cleared: keys.length });
             break;

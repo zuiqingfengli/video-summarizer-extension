@@ -11,6 +11,7 @@ export interface VideoRef {
   // YouTube：字幕在页面上下文内抓取后随请求上行（timedtext 在 SW 无会话会被放空 body）
   segments?: TranscriptSegment[]; trackKind?: 'uploaded' | 'auto'; language?: string;
   capFetchError?: string; // 页面内 timedtext 抓取失败的诊断信息（状态码/响应片段）
+  capRoute?: string; // YouTube 字幕命中的提取层级（tt/gt/pot/pot-captured/droid/ios/mweb），供平台健康统计
 }
 export interface TranscriptResult {
   videoId: string; title: string; trackKind: 'uploaded' | 'auto'; language?: string;

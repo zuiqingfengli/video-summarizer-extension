@@ -17,6 +17,7 @@ import { buildMarkdown, buildSrt, exportFilename } from './export';
 import { shareSummaryToTelegraph } from './share';
 import { loadTranscript, putTranscriptFor, transcriptKey, trackMark, videoStoreId } from './transcript-store';
 import { videoUrl, recordHistoryEntry, listHistory } from './history';
+import { recordHealth } from './platform-health';
 
 export interface SummarizeRequest extends VideoRef {
   regenerate?: boolean;
@@ -166,6 +167,18 @@ async function summaryFromHistory(storage: KVStore, vid: string): Promise<(Summa
   } catch { return null; }
 }
 
+// 平台接口健康：记录每次字幕提取的成败（route 用命中的层级/Q&A 的 via），供诊断页
+// 展示成功率并在疑似平台改版时告警。fire-and-forget：recordHealth 内部吞异常，绝不影响主流程。
+function recordFetchHealth(storage: KVStore, req: VideoRef, t: TranscriptResult): void {
+  const route = req.source === 'youtube' ? (req.capRoute ?? t.via ?? 'page') : (t.via ?? 'subtitle');
+  void recordHealth(storage, req.source, route, t.segments.length > 0);
+}
+function recordFetchFail(storage: KVStore, req: VideoRef, e: unknown): void {
+  if (e instanceof VideoSummaryError && (e.code === 'NO_CAPTIONS' || e.code === 'FETCH_FAILED' || e.code === 'NEED_LOGIN')) {
+    void recordHealth(storage, req.source, 'fetch', false);
+  }
+}
+
 export async function handleSummarize(req: SummarizeRequest, deps?: Partial<Deps>, progress?: ProgressReporter): Promise<SummarizeResponse> {
   const d = buildDeps(deps);
   try {
@@ -203,6 +216,7 @@ export async function handleSummarize(req: SummarizeRequest, deps?: Partial<Deps
     }
     progress?.({ stage: 'transcript' });
     const transcript = await d.fetchTranscript(req, settings, progress, d.fetchAudio);
+    recordFetchHealth(d.storage, req, transcript);
     const summary = await summarizeTranscript(provider, transcript, settings.summaryLanguage, {}, {
       customPrompt: settings.customPrompt,
       onProgress: progress,
@@ -239,6 +253,7 @@ export async function handleSummarize(req: SummarizeRequest, deps?: Partial<Deps
     const debug = `req cid=${req.cid ?? 'viewAPI'} p=${req.p ?? 1} | vid=${req.videoId} | ${transcript.trackKind}${transcript.via ? `@${transcript.via}` : ''}/${transcript.language ?? '-'} ${transcript.segments.length}段${part} | c${transcript.resolvedCid ?? '-'}「${transcript.title?.slice(0, 18) || '-'}」${transcript.suspicious ? ' | ⚠字幕与标题零命中·疑错轨' : ''}`;
     return { ok: true, summary, title, debug };
   } catch (e: any) {
+    recordFetchFail(d.storage, req, e);
     return errorResult(e);
   }
 }
@@ -281,6 +296,7 @@ export async function handleAsk(req: AskRequest, deps?: Partial<Deps>): Promise<
     }
     if (!transcript.segments.length) throw new VideoSummaryError('NO_CAPTIONS', '字幕内容为空');
     const sources = searchP ? await searchP : [];
+    if (req.web) void recordHealth(d.storage, 'websearch', 'bing', sources.length > 0);
     // 超限时按问题相关性选段而非砍尾——「问的是后半段」类问题不再丢内容
     const context = selectQaContext(
       formatSegments(transcript.segments), req.question, QA_CONTEXT_MAX, TRUNCATED_MARK[settings.summaryLanguage]);

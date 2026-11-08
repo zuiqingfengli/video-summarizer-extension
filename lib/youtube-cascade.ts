@@ -5,6 +5,9 @@ import {
 } from './extractors/youtube';
 import type { ProbeName } from './page-probe';
 
+// 字幕命中层级——平台漂移监测用：tt/gt/pot/pot-captured 为页面内四路，droid/ios/mweb 为客户端轮换
+export type YoutubeRoute = 'tt' | 'gt' | 'pot' | 'pot-captured' | 'droid' | 'ios' | 'mweb' | 'none';
+
 // YouTube 字幕四级级联（从 content.ts 抽出以可单测）：
 // ① timedtext 同源直抓  ② Innertube get_transcript
 // ③ 借播放器自身字幕请求（pot 响应体/pot URL）  ④ ANDROID/IOS/MWEB 客户端轮换
@@ -25,6 +28,7 @@ export interface YoutubeCascadeResult {
   segments: TranscriptSegment[];
   track: CaptionTrack | null;
   capFetchError: string;
+  route: YoutubeRoute;
 }
 
 const INNERTUBE_CLIENTS = [
@@ -41,6 +45,7 @@ export async function fetchYoutubeCaptions(
   const tracks = getCaptionTracks(pr);
   let segments: TranscriptSegment[] = [];
   let capFetchError = buildTag;
+  let route: YoutubeRoute = 'none';
   // pickedTrack：面板用户显式选轨优先于语言偏好自动选择
   let track = pickedTrack ?? pickTrack(tracks, lang);
   const prefCode = pickedTrack?.languageCode ?? lang;
@@ -53,7 +58,7 @@ export async function fetchYoutubeCaptions(
       const text = res.ok ? await res.text() : '';
       if (!res.ok) { capFetchError += ` | ${tag}:HTTP${res.status}`; return; }
       if (!text) { capFetchError += ` | ${tag}:empty`; return; }
-      try { segments = parseJson3(JSON.parse(text)); }
+      try { segments = parseJson3(JSON.parse(text)); if (segments.length) route = tag as YoutubeRoute; }
       catch { capFetchError += ` | ${tag}:not-json ${text.slice(0, 60)}`; }
     } catch (e: any) { capFetchError += ` | ${tag}:${String(e?.message ?? e).slice(0, 60)}`; }
   };
@@ -92,7 +97,8 @@ export async function fetchYoutubeCaptions(
         }),
       }).then(r => (r.ok ? r.json() : null)).catch(() => null);
       if (j) segments = parseGetTranscript(j);
-      if (!segments.length) capFetchError += ' | gt:empty';
+      if (segments.length) route = 'gt';
+      else capFetchError += ' | gt:empty';
     } else {
       capFetchError += ` | gt:no-params/key:${cfgSrc}`;
     }
@@ -106,7 +112,8 @@ export async function fetchYoutubeCaptions(
       try {
         segments = b.startsWith('<') ? parseTimedXml(b) : parseJson3(JSON.parse(b));
       } catch {}
-      if (!segments.length) capFetchError += ' | pot:captured-unparsed';
+      if (segments.length) route = 'pot-captured';
+      else capFetchError += ' | pot:captured-unparsed';
     } else {
       const potUrl = cap?.url
         ?? timedtextUrls().filter(u => u.includes('pot=')).pop()
@@ -142,5 +149,5 @@ export async function fetchYoutubeCaptions(
     }
   }
 
-  return { segments, track, capFetchError };
+  return { segments, track, capFetchError, route };
 }

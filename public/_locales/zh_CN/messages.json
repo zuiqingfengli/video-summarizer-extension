@@ -112,5 +112,9 @@
   "diagOpMm": { "message": "导图" },
   "diagOpShare": { "message": "分享" },
   "btnDiagClear": { "message": "清除诊断" },
-  "diagCleared": { "message": "诊断已清除" }
+  "diagCleared": { "message": "诊断已清除" },
+  "healthTitle": { "message": "平台健康（上游接口成功率）" },
+  "healthOk": { "message": "正常" },
+  "healthDegraded": { "message": "不稳定" },
+  "healthDrift": { "message": "疑似改版/失效" }
 }

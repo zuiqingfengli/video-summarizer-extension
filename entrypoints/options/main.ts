@@ -4,6 +4,7 @@ import { testAsrEndpoint } from '../../lib/asr/bilibili';
 import { testChatEndpoint } from '../../lib/llm/openai-compat';
 import { deleteHistoryEntry, listHistory } from '../../lib/history';
 import { clearDiag, loadDiag } from '../../lib/diagnostics';
+import { loadHealth, platformHealths } from '../../lib/platform-health';
 import { t } from '../../lib/i18n';
 import { MT } from '../../lib/messages';
 import type { Settings } from '../../lib/types';
@@ -266,7 +267,6 @@ async function renderDiag() {
       p.className = 'empty';
       p.textContent = t('diagEmpty');
       box.appendChild(p);
-      return;
     }
     for (const path of paths) {
       const c = d.counters[path];
@@ -309,8 +309,35 @@ async function renderDiag() {
         box.appendChild(row);
       }
     }
+    await renderHealth(box);
   } catch {
     box.textContent = t('diagEmpty');
+  }
+}
+
+// 平台健康：上游字幕/搜索接口成功率的漂移提示（全部 textContent，文案走 i18n）
+const HEALTH_PLATFORM_LABEL: Record<string, string> = { youtube: 'YouTube', bilibili: t('srcBili'), websearch: 'Web' };
+const HEALTH_STATUS_KEY: Record<string, string> = { ok: 'healthOk', degraded: 'healthDegraded', drift: 'healthDrift' };
+async function renderHealth(box: HTMLElement): Promise<void> {
+  const state = await loadHealth(browser.storage.local);
+  const list = platformHealths(state).filter(p => p.ok + p.fail > 0);
+  if (!list.length) return;
+  const cap = document.createElement('p');
+  cap.className = 'hint';
+  cap.textContent = t('healthTitle');
+  box.appendChild(cap);
+  for (const p of list) {
+    const row = document.createElement('div');
+    row.className = 'drow';
+    const lp = document.createElement('span');
+    lp.className = 'dpath';
+    lp.textContent = HEALTH_PLATFORM_LABEL[p.platform] ?? p.platform;
+    const st = document.createElement('span');
+    st.className = p.status === 'ok' ? 'dstat' : 'dfail';
+    const pct = p.successRate === null ? '' : ` (${Math.round(p.successRate * 100)}%)`;
+    st.textContent = `${t(HEALTH_STATUS_KEY[p.status])} · ${p.ok}/${p.ok + p.fail}${pct}`;
+    row.append(lp, st);
+    box.appendChild(row);
   }
 }
 $('diagClear').addEventListener('click', async () => {

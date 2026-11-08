@@ -112,5 +112,9 @@
   "diagOpMm": { "message": "Mindmap" },
   "diagOpShare": { "message": "Share" },
   "btnDiagClear": { "message": "Clear diagnostics" },
-  "diagCleared": { "message": "Diagnostics cleared" }
+  "diagCleared": { "message": "Diagnostics cleared" },
+  "healthTitle": { "message": "Platform health (upstream success rate)" },
+  "healthOk": { "message": "ok" },
+  "healthDegraded": { "message": "unstable" },
+  "healthDrift": { "message": "likely changed/broken" }
 }

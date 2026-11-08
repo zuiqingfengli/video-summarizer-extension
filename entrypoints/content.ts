@@ -105,7 +105,7 @@ export default defineContentScript({
           }
           return got ? { body: got.body } : { url: potUrl };
         };
-        const { segments, track, capFetchError } = await fetchYoutubeCaptions(videoId, pr, lang, {
+        const { segments, track, capFetchError, route } = await fetchYoutubeCaptions(videoId, pr, lang, {
           fetch,
           pageHtml: document.documentElement.innerHTML,
           fetchPageHtml: async () =>
@@ -119,7 +119,7 @@ export default defineContentScript({
         // 漂移则弃（面板侧 alive() 也会拦，这里是把混合身份的 payload 挡在源头）
         if (new URLSearchParams(location.search).get('v') !== videoId) return null;
         return {
-          source: 'youtube', videoId, title, tracks, segments, capFetchError, pickedTrack,
+          source: 'youtube', videoId, title, tracks, segments, capFetchError, capRoute: route, pickedTrack,
           trackKind: track?.kind === 'asr' ? 'auto' : 'uploaded',
           language: track?.languageCode,
         };
