@@ -4,15 +4,15 @@ import { errText, t } from '../i18n';
 import { plainizeMarkdown } from '../text-format';
 import type { AskResponse, ExportResponse, MindmapResponse, QaHistoryResponse, ShareResponse, SummarizeResponse, TranscriptViewResponse } from '../summarize-service';
 import type { CaptionTrack } from '../extractors/youtube';
-import type { ProgressInfo, VideoRef } from '../types';
+import type { ProgressInfo } from '../types';
 import { MT, type RuntimeMessage } from '../messages';
 import { CSS } from './css';
 import { ICON } from './icons';
 import { ccRow, qaItem, qaSources } from './list-items';
+import { PanelTransport, type PanelPayload } from './transport';
+import { skeletonHtml, errorHtml, downloadText, copyText, seekVideo } from './ui-utils';
 
 type SettingsResponse = { ok?: boolean; settings?: { panelDefaultOpen?: boolean; autoSummarize?: boolean } };
-// content 侧 getPayload 的返回形状：视频身份 + 页面侧已抓好的 YouTube 字幕轨/段落
-type PanelPayload = VideoRef & { tracks?: CaptionTrack[] };
 
 type Tab = 'summary' | 'mm' | 'cc' | 'qa';
 type State = 'idle' | 'loading' | 'done' | 'error';
@@ -30,26 +30,23 @@ export class SummaryPanel {
   // 当前 summarize 请求的关联号：SW 在 PROGRESS 推送里回显——
   // 同标签页内上一个视频的在飞请求进度不会串进本面板（SPA 轮询销毁有窗口期）
   private activeReqId: string | undefined;
-  private tracks: CaptionTrack[] = [];
   private mmLoaded = false;      // 导图已生成过——tab 重复切换不重发请求
   private ccLoaded = false;      // 字幕已加载过
   private ccInFlight = false;
   private qaLoaded = false;      // 问答历史已回放过
-  // payload 按选轨缓存：八个动作此前各自重跑 getPayload——YouTube 侧意味着
-  // 每次都走一遍四级字幕级联（切轨/PO Token 抓取对播放器有可见副作用）。
-  // 换视频时 content.ts 销毁重建面板，Map 随之失效；选轨变更天然换键。
-  // 抓包失败不缓存（reject 摘键），下次动作可重试
-  private payloadCache = new Map<string, Promise<PanelPayload | null>>();
+  // 请求传输层（payload 缓存 + 字幕轨列表）独立于视图/状态机
+  private transport: PanelTransport;
 
   constructor(
-    private getPayload: (pickedTrack?: CaptionTrack) => Promise<PanelPayload | null>,
-    private getTracks?: () => Promise<CaptionTrack[]>,
+    getPayload: (pickedTrack?: CaptionTrack) => Promise<PanelPayload | null>,
+    getTracks?: () => Promise<CaptionTrack[]>,
     // 页面归属守卫：check() 轮询有窗口期（B站 1.5s），期间旧视频请求仍在飞——
     // isCurrent 由 content.ts 绑定到创建时的页面 key，任何回写/发请求前必须仍为真
     private isCurrent: () => boolean = () => true,
   ) {
     this.root = document.createElement('div');
     this.shadow = this.root.attachShadow({ mode: 'closed' }); // closed：防页面脚本合成点击触发付费调用
+    this.transport = new PanelTransport(this.shadow, getPayload, getTracks, () => this.alive());
     const style = document.createElement('style');
     style.textContent = CSS;
     this.shadow.appendChild(style);
@@ -152,48 +149,7 @@ export class SummaryPanel {
         r.style.display = q && !(r.textContent ?? '').toLowerCase().includes(q) ? 'none' : '';
       });
     });
-    void this.loadTracks();
-  }
-
-  // 用户显式选轨（'auto' 或缺省 → undefined 走语言偏好）；多轨视频才有此下拉
-  private pickedTrack(): CaptionTrack | undefined {
-    const sel = this.shadow.querySelector<HTMLSelectElement>('.vs-track');
-    const i = Number(sel?.value);
-    return Number.isInteger(i) && i >= 0 ? this.tracks[i] : undefined;
-  }
-
-  // 面板内统一取 payload：按下拉当前值分键（'auto'/序号），同轨动作复用
-  private payload(): Promise<PanelPayload | null> {
-    const key = this.shadow.querySelector<HTMLSelectElement>('.vs-track')?.value ?? 'auto';
-    let p = this.payloadCache.get(key);
-    if (!p) {
-      p = Promise.resolve(this.getPayload(this.pickedTrack()));
-      // reject 与 null（导航期取到的 payload 会被页面侧丢弃返回 null）都摘键——
-      // 留住 null 会让本面板后续所有动作静默空转
-      void p.then(
-        v => { if (v == null) this.payloadCache.delete(key); },
-        () => this.payloadCache.delete(key),
-      );
-      this.payloadCache.set(key, p);
-    }
-    return p;
-  }
-
-  // 惰性加载字幕轨列表——>1 轨才显示下拉；加载失败静默隐藏（B站无此能力也不显示）
-  private async loadTracks() {
-    if (!this.getTracks) return;
-    try {
-      const tracks = await this.getTracks();
-      if (!this.alive() || !Array.isArray(tracks) || tracks.length < 2) return;
-      const sel = this.shadow.querySelector<HTMLSelectElement>('.vs-track');
-      if (!sel) return;
-      this.tracks = tracks;
-      const label = (tr: CaptionTrack) =>
-        `${tr.languageCode ?? '?'}${tr.kind === 'asr' ? t('trackAsr') : ''}${tr.name ? ` ${tr.name}` : ''}`;
-      sel.innerHTML = `<option value="-1">${t('trackAuto')}</option>` +
-        tracks.map((tr, i) => `<option value="${i}">${escapeHtml(label(tr))}</option>`).join('');
-      sel.hidden = false;
-    } catch {}
+    void this.transport.loadTracks();
   }
 
   destroy() {
@@ -287,7 +243,7 @@ export class SummaryPanel {
   private showLoading() {
     const sv = this.summaryView();
     if (!sv) return;
-    sv.innerHTML = `<div class="vs-skel"><span class="vs-sk" style="width:55%"></span><span class="vs-sk" style="width:88%"></span><span class="vs-sk" style="width:76%"></span><span class="vs-sk" style="width:82%"></span><span class="vs-sk" style="width:40%"></span></div><p class="vs-hint">${t('loadingSummary')}</p>`;
+    sv.innerHTML = skeletonHtml([55, 88, 76, 82, 40], t('loadingSummary'));
     this.setActiveTab('summary');
   }
 
@@ -346,7 +302,7 @@ export class SummaryPanel {
     this.setBtnDisabled('.vs-regen', true);
     this.showLoading();
     try {
-      const payload = await this.payload();
+      const payload = await this.transport.payload();
       if (!payload || !this.alive()) return;
       const reqId = crypto.randomUUID();
       this.activeReqId = reqId;
@@ -359,7 +315,7 @@ export class SummaryPanel {
         // 重渲总结视图；标题行：res.title 为服务端权威标题，缺失时退回 payload 的页面标题
         sv.innerHTML = renderSummaryHtml(res.summary, res.title || payload?.title, res.debug);
         sv.querySelectorAll<HTMLElement>('.vs-chapter').forEach(el => {
-          el.addEventListener('click', () => this.seek(Number(el.dataset.ts)));
+          el.addEventListener('click', () => seekVideo(Number(el.dataset.ts)));
         });
         // 调试行点击即复制完整身份链——"内容不对"类 bug 靠它一次定位归属
         const dbg = sv.querySelector<HTMLElement>('.vs-debug');
@@ -367,7 +323,7 @@ export class SummaryPanel {
           dbg.style.cursor = 'copy';
           dbg.title = '点击复制诊断信息（反馈问题请粘贴此行）';
           dbg.addEventListener('click', () => {
-            void this.copyText([
+            void copyText([
               `url: ${location.href}`,
               `debug: ${res.debug}`,
               `title: ${res.title ?? ''}`,
@@ -378,9 +334,9 @@ export class SummaryPanel {
         }
       } else {
         this.state = 'error';
-        sv.innerHTML = `<p class="vs-err">${escapeHtml(errText(res))}</p>
-          ${res?.code === 'NO_PROVIDER' ? `<p><a href="#" class="vs-go-settings">${t('goSettings')}</a></p>` : ''}
-          <button class="vs-retry">${t('btnRetry')}</button>`;
+        const settingsLink = res?.code === 'NO_PROVIDER'
+          ? `<p><a href="#" class="vs-go-settings">${escapeHtml(t('goSettings'))}</a></p>` : '';
+        sv.innerHTML = errorHtml(errText(res), settingsLink);
         sv.querySelector('.vs-retry')?.addEventListener('click', () => void this.summarize(regenerate));
         sv.querySelector('.vs-go-settings')?.addEventListener('click', e => {
           e.preventDefault();
@@ -393,8 +349,7 @@ export class SummaryPanel {
       const sv = this.summaryView();
       if (!sv) return;
       this.state = 'error';
-      sv.innerHTML = `<p class="vs-err">${escapeHtml(String(e?.message ?? e))}</p>
-        <button class="vs-retry">${t('btnRetry')}</button>`;
+      sv.innerHTML = errorHtml(String(e?.message ?? e));
       sv.querySelector('.vs-retry')?.addEventListener('click', () => void this.summarize(regenerate));
     } finally {
       this.inFlight = false;
@@ -408,17 +363,17 @@ export class SummaryPanel {
     // 与 summarize dedupe 同构：在飞时切到导图 tab，恢复 loading 态而非静默无反应
     if (this.mmInFlight) {
       const mv0 = this.mindmapView();
-      if (mv0) mv0.innerHTML = `<div class="vs-skel"><span class="vs-sk" style="width:50%"></span><span class="vs-sk" style="width:70%"></span><span class="vs-sk" style="width:60%"></span></div><p class="vs-hint">${t('loadingMm')}</p>`;
+      if (mv0) mv0.innerHTML = skeletonHtml([50, 70, 60], t('loadingMm'));
       this.setActiveTab('mm');
       return;
     }
     const mv = this.mindmapView();
     if (!mv) return;
     this.mmInFlight = true;
-    mv.innerHTML = `<div class="vs-skel"><span class="vs-sk" style="width:50%"></span><span class="vs-sk" style="width:70%"></span><span class="vs-sk" style="width:60%"></span></div><p class="vs-hint">${t('loadingMm')}</p>`;
+    mv.innerHTML = skeletonHtml([50, 70, 60], t('loadingMm'));
     this.setActiveTab('mm');
     try {
-      const payload = await this.payload();
+      const payload = await this.transport.payload();
       if (!payload || !this.alive()) return;
       const res = await this.sendRequest<MindmapResponse>({ type: MT.MINDMAP, ...payload });
       if (!this.alive()) return;
@@ -428,8 +383,7 @@ export class SummaryPanel {
         this.mmLoaded = true;
         v.innerHTML = renderMindmapHtml(res.mindmap);
       } else {
-        v.innerHTML = `<p class="vs-err">${escapeHtml(errText(res))}</p>
-          <button class="vs-retry">${t('btnRetry')}</button>`;
+        v.innerHTML = errorHtml(errText(res));
         v.querySelector('.vs-retry')?.addEventListener('click', () => void this.showMindmap());
       }
     } catch (e: any) {
@@ -437,8 +391,7 @@ export class SummaryPanel {
       if (this.isDeadContext(e)) { this.showContextInvalidated(); return; }
       const v = this.mindmapView();
       if (!v) return;
-      v.innerHTML = `<p class="vs-err">${escapeHtml(String(e?.message ?? e))}</p>
-        <button class="vs-retry">${t('btnRetry')}</button>`;
+      v.innerHTML = errorHtml(String(e?.message ?? e));
       v.querySelector('.vs-retry')?.addEventListener('click', () => void this.showMindmap());
     } finally {
       this.mmInFlight = false;
@@ -452,9 +405,9 @@ export class SummaryPanel {
     if (!v || this.ccInFlight) return;
     this.ccInFlight = true;
     const list = v.querySelector<HTMLElement>('.vs-cc-list');
-    if (list) list.innerHTML = '<div class="vs-skel"><span class="vs-sk" style="width:70%"></span><span class="vs-sk" style="width:85%"></span><span class="vs-sk" style="width:60%"></span></div>';
+    if (list) list.innerHTML = skeletonHtml([70, 85, 60]);
     try {
-      const payload = await this.payload();
+      const payload = await this.transport.payload();
       if (!payload || !this.alive()) return;
       const res = await this.sendRequest<TranscriptViewResponse>({ type: MT.GET_TRANSCRIPT, ...payload });
       if (!this.alive()) return;
@@ -463,7 +416,7 @@ export class SummaryPanel {
       if (res?.ok) {
         this.ccLoaded = true;
         l.textContent = '';
-        for (const s of res.segments) l.appendChild(ccRow(s, ts => this.seek(ts)));
+        for (const s of res.segments) l.appendChild(ccRow(s, ts => seekVideo(ts)));
         // 溯源行：字幕归属 cid/服务端标题/段数——内容与视频不符时直接据此定位
         if (res.debug) {
           const dbg = document.createElement('div');
@@ -472,7 +425,7 @@ export class SummaryPanel {
           l.appendChild(dbg);
         }
       } else {
-        l.innerHTML = `<p class="vs-err">${escapeHtml(errText(res, 'errTranscript'))}</p><button class="vs-retry">${t('btnRetry')}</button>`;
+        l.innerHTML = errorHtml(errText(res, 'errTranscript'));
         l.querySelector('.vs-retry')?.addEventListener('click', () => void this.showTranscript());
       }
     } catch (e: any) {
@@ -480,7 +433,7 @@ export class SummaryPanel {
       if (this.isDeadContext(e)) { this.showContextInvalidated(); return; }
       const l = this.ccView()?.querySelector<HTMLElement>('.vs-cc-list');
       if (l) {
-        l.innerHTML = `<p class="vs-err">${escapeHtml(String(e?.message ?? e))}</p><button class="vs-retry">${t('btnRetry')}</button>`;
+        l.innerHTML = errorHtml(String(e?.message ?? e));
         l.querySelector('.vs-retry')?.addEventListener('click', () => void this.showTranscript());
       }
     } finally {
@@ -491,7 +444,7 @@ export class SummaryPanel {
   // 问答历史回放：SW 侧 qa:{vid} 持久化的问答对，首次激活 tab 时拉取
   private async loadQaHistory() {
     try {
-      const payload = await this.payload();
+      const payload = await this.transport.payload();
       if (!payload || !this.alive()) return;
       const res = await this.sendRequest<QaHistoryResponse>({ type: MT.GET_QA_HISTORY, ...payload });
       if (!this.alive() || !res?.ok) return;
@@ -510,12 +463,12 @@ export class SummaryPanel {
     this.expInFlight = true;
     this.setBtnDisabled('.vs-exp', true);
     try {
-      const payload = await this.payload();
+      const payload = await this.transport.payload();
       if (!payload || !this.alive()) return;
       const res = await this.sendRequest<ExportResponse>({ type: MT.EXPORT, kind, ...payload });
       if (!this.alive()) return;
       if (res?.ok) {
-        this.download(res.filename, res.content, kind);
+        downloadText(res.filename, res.content, kind);
       } else {
         this.showNotice(errText(res, 'errExport'), () => void this.exportKind(kind));
       }
@@ -534,12 +487,12 @@ export class SummaryPanel {
     if (!this.alive() || this.expInFlight) return;
     this.expInFlight = true;
     try {
-      const payload = await this.payload();
+      const payload = await this.transport.payload();
       if (!payload || !this.alive()) return;
       const res = await this.sendRequest<ExportResponse>({ type: MT.EXPORT, kind: 'md', ...payload });
       if (!this.alive()) return;
       if (res?.ok) {
-        await this.copyText(res.content);
+        await copyText(res.content);
         this.showNotice(t('noticeCopiedMd'));
       } else {
         this.showNotice(errText(res, 'errExport'), () => void this.copyMd());
@@ -590,12 +543,12 @@ export class SummaryPanel {
     if (!this.alive()) return;
     this.expInFlight = true;
     try {
-      const payload = await this.payload();
+      const payload = await this.transport.payload();
       if (!payload || !this.alive()) return;
       const res = await this.sendRequest<ShareResponse>({ type: MT.SHARE, ...payload });
       if (!this.alive()) return;
       if (res?.ok) {
-        await this.copyText(res.url);
+        await copyText(res.url);
         this.showNotice(t('noticeShared'));
       } else {
         this.showNotice(errText(res, 'errShare'), () => void this.share());
@@ -607,33 +560,6 @@ export class SummaryPanel {
     } finally {
       this.expInFlight = false;
     }
-  }
-
-  // clipboard API 需 secure context + 焦点；失败退回 textarea+execCommand
-  private async copyText(text: string) {
-    try {
-      await navigator.clipboard.writeText(text);
-    } catch {
-      const ta = document.createElement('textarea');
-      ta.value = text;
-      ta.style.position = 'fixed';
-      ta.style.opacity = '0';
-      document.body.appendChild(ta);
-      ta.select();
-      document.execCommand('copy');
-      ta.remove();
-    }
-  }
-
-  // content script 侧 blob 下载：无需 downloads 权限；a.download + blob: URL 一般不受页面 CSP 限制
-  private download(filename: string, content: string, kind: 'md' | 'srt') {
-    const blob = new Blob([content], { type: kind === 'md' ? 'text/markdown' : 'text/plain' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = filename;
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(url), 10_000);
   }
 
   // body 顶部提示：不覆盖总结/导图内容，4s 自动消失；可选重试链接
@@ -686,7 +612,7 @@ export class SummaryPanel {
 
   private async sendQuestion(q: string, item: HTMLElement) {
     try {
-      const payload = await this.payload();
+      const payload = await this.transport.payload();
       if (!payload || !this.alive()) return;
       const res = await this.sendRequest<AskResponse>({ type: MT.ASK_VIDEO, question: q, web: this.webOn || undefined, ...payload });
       // item.isConnected：等待期间面板被关/视图被清则结果无处安放，丢弃
@@ -738,11 +664,4 @@ export class SummaryPanel {
     item.appendChild(btn);
   }
 
-  private seek(ts: number) {
-    // 页面可能含多个 video（广告/预览），优先取主播放器容器内的
-    const v = document.querySelector<HTMLVideoElement>('#movie_player video')
-      ?? document.querySelector<HTMLVideoElement>('.bpx-player-container video')
-      ?? document.querySelector<HTMLVideoElement>('video');
-    if (v) { v.currentTime = ts; void v.play(); }
-  }
 }
