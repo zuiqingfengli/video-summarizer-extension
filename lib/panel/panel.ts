@@ -83,6 +83,8 @@ export class SummaryPanel {
     const btn = document.createElement('button');
     btn.className = 'vs-fab';
     btn.title = t('fabTitle');
+    btn.setAttribute('aria-label', t('fabTitle'));
+    btn.setAttribute('aria-expanded', 'false');
     btn.innerHTML = ICON.doc;
     btn.onclick = () => { this.open(); void this.summarize(); };
     this.shadow.appendChild(btn);
@@ -96,9 +98,13 @@ export class SummaryPanel {
     this.mmLoaded = this.ccLoaded = this.qaLoaded = false;
     const p = document.createElement('div');
     p.className = 'vs-panel';
+    // 无障碍：非模态对话框语义（面板可随时操作页面，故 aria-modal=false）
+    p.setAttribute('role', 'dialog');
+    p.setAttribute('aria-modal', 'false');
+    p.setAttribute('aria-label', t('extName'));
     p.innerHTML = `<div class="vs-head"><span>${t('extName')}</span><span class="vs-head-btns"><button class="vs-ibtn vs-settings" title="${t('btnSettings')}">${ICON.gear}</button><button class="vs-ibtn vs-close" title="${t('btnClose')}">${ICON.close}</button></span></div>
       <div class="vs-tabs"><button class="vs-tab active" data-tab="summary">${t('tabSummary')}</button><button class="vs-tab" data-tab="mm">${t('tabMm')}</button><button class="vs-tab" data-tab="cc">${t('tabCc')}</button><button class="vs-tab" data-tab="qa">${t('tabQa')}</button></div>
-      <div class="vs-body"><div class="vs-summary-view"></div><div class="vs-mindmap-view" hidden></div><div class="vs-cc-view" hidden><input class="vs-cc-search" placeholder="${t('ccSearchPlaceholder')}"/><div class="vs-cc-list"></div></div><div class="vs-qa-view" hidden><div class="vs-qa-list"></div><p class="vs-qa-empty">${t('qaEmpty')}</p></div></div>
+      <div class="vs-body"><div class="vs-summary-view" role="tabpanel" aria-label="${t('tabSummary')}"></div><div class="vs-mindmap-view" role="tabpanel" aria-label="${t('tabMm')}" hidden></div><div class="vs-cc-view" role="tabpanel" aria-label="${t('tabCc')}" hidden><input class="vs-cc-search" placeholder="${t('ccSearchPlaceholder')}"/><div class="vs-cc-list"></div></div><div class="vs-qa-view" role="tabpanel" aria-label="${t('tabQa')}" hidden><div class="vs-qa-list"></div><p class="vs-qa-empty">${t('qaEmpty')}</p></div></div>
       <div class="vs-qa" hidden><input class="vs-qa-input" placeholder="${t('qaPlaceholder')}"/><button class="vs-qa-web" title="${t('qaWebHint')}">${t('qaWebToggle')}</button><button class="vs-qa-send" title="${t('btnAsk')}">${ICON.send}</button></div>
       <div class="vs-actions"><select class="vs-track" hidden></select><div class="vs-tools"><button class="vs-ibtn vs-regen" title="${t('btnRegen')}">${ICON.regen}</button><span class="vs-menu-wrap"><button class="vs-ibtn vs-exp" title="${t('btnExport')}">${ICON.download}</button><span class="vs-menu" hidden><button data-kind="md">${t('exportMd')}</button><button data-kind="srt">${t('exportSrt')}</button></span></span><button class="vs-ibtn vs-copy-md" title="${t('btnCopyMd')}">${ICON.copy}</button><button class="vs-ibtn vs-share" title="${t('btnShare')}">${ICON.share}</button></div></div>`;
     this.shadow.appendChild(p);
@@ -149,6 +155,36 @@ export class SummaryPanel {
         r.style.display = q && !(r.textContent ?? '').toLowerCase().includes(q) ? 'none' : '';
       });
     });
+    // —— 无障碍：标签栏 role=tablist + 键盘左右切换、图标按钮 aria-label、Esc 关闭 ——
+    const tabsBar = p.querySelector<HTMLElement>('.vs-tabs')!;
+    tabsBar.setAttribute('role', 'tablist');
+    tabsBar.setAttribute('aria-label', t('extName'));
+    const tabEls = Array.from(p.querySelectorAll<HTMLElement>('.vs-tab'));
+    const tabOrder = tabEls.map(el => el.dataset.tab as Tab);
+    tabEls.forEach(el => {
+      el.setAttribute('role', 'tab');
+      const on = el.dataset.tab === 'summary';
+      el.setAttribute('aria-selected', String(on));
+      el.tabIndex = on ? 0 : -1;
+    });
+    tabsBar.addEventListener('keydown', e => {
+      if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return;
+      e.preventDefault();
+      const cur = tabEls.findIndex(el => el.getAttribute('aria-selected') === 'true');
+      const dir = e.key === 'ArrowRight' ? 1 : -1;
+      const next = (cur + dir + tabEls.length) % tabEls.length;
+      this.switchTab(tabOrder[next]);
+      tabEls[next].focus();
+    });
+    p.querySelectorAll<HTMLElement>('.vs-ibtn').forEach(b => {
+      const ttl = b.getAttribute('title');
+      if (ttl) b.setAttribute('aria-label', ttl);
+    });
+    webChip.setAttribute('aria-label', t('qaWebHint'));
+    p.addEventListener('keydown', e => {
+      if (e.key === 'Escape') { e.stopPropagation(); this.close(); }
+    });
+    tabEls[0]?.focus();
     void this.transport.loadTracks();
   }
 
@@ -198,7 +234,10 @@ export class SummaryPanel {
   // 纯视图切换（无副作用）；导图懒加载由 switchTab 单独触发
   private setActiveTab(tab: Tab) {
     this.shadow.querySelectorAll<HTMLElement>('.vs-tab').forEach(t => {
-      t.classList.toggle('active', t.dataset.tab === tab);
+      const on = t.dataset.tab === tab;
+      t.classList.toggle('active', on);
+      t.setAttribute('aria-selected', String(on));
+      t.tabIndex = on ? 0 : -1;
     });
     const sv = this.summaryView();
     const mv = this.mindmapView();
@@ -569,6 +608,8 @@ export class SummaryPanel {
     b.querySelector('.vs-notice')?.remove();
     const n = document.createElement('div');
     n.className = 'vs-notice';
+    n.setAttribute('role', 'status');
+    n.setAttribute('aria-live', 'polite');
     const span = document.createElement('span');
     span.textContent = msg;
     n.appendChild(span);
