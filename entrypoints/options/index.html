@@ -111,6 +111,13 @@ button.ghost:hover{background:var(--hover);opacity:1}
 <span id="asrTestResult" class="hint"></span>
 </div>
 </fieldset>
+<fieldset><legend data-i18n="optEmbed"></legend>
+<label><input type="checkbox" id="embedEnable"> <span data-i18n="labelEmbedEnable"></span></label>
+<label><span data-i18n="labelEmbedEndpoint"></span> <input id="embedEndpoint" type="text" placeholder="https://api.siliconflow.cn/v1"></label>
+<label><span data-i18n="labelEmbedApiKey"></span> <input id="embedApiKey" type="password" placeholder="留空则复用 ASR 的 Key"></label>
+<label><span data-i18n="labelEmbedModel"></span> <input id="embedModel" type="text" placeholder="BAAI/bge-m3"></label>
+<p class="hint" data-i18n="hintEmbed"></p>
+</fieldset>
 <div class="btnrow">
 <button id="save" type="button" data-i18n="btnSave"></button>
 <button id="clearCache" type="button" class="ghost" data-i18n="btnClearCache"></button>

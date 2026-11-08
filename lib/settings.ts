@@ -14,6 +14,10 @@ export const DEFAULT_SETTINGS: Settings = Object.freeze({
   asrEndpoint: 'https://api.siliconflow.cn/v1',
   asrApiKey: '',
   asrModel: 'FunAudioLLM/SenseVoiceSmall',
+  embedEnabled: false,
+  embedEndpoint: 'https://api.siliconflow.cn/v1',
+  embedApiKey: '',
+  embedModel: 'BAAI/bge-m3',
 });
 const KEY = 'settings';
 
@@ -37,6 +41,10 @@ export async function saveSettings(s: Partial<Settings>, storage: KVStore = brow
     asrEndpoint: typeof s?.asrEndpoint === 'string' ? s.asrEndpoint : '',
     asrApiKey: typeof s?.asrApiKey === 'string' ? s.asrApiKey : '',
     asrModel: typeof s?.asrModel === 'string' ? s.asrModel : '',
+    embedEnabled: !!s?.embedEnabled,
+    embedEndpoint: typeof s?.embedEndpoint === 'string' ? s.embedEndpoint : '',
+    embedApiKey: typeof s?.embedApiKey === 'string' ? s.embedApiKey : '',
+    embedModel: typeof s?.embedModel === 'string' ? s.embedModel : '',
   };
   await storage.set({ [KEY]: clean });
 }

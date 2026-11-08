@@ -16,7 +16,7 @@ export async function reclaimStorage(storage: KVStore, ratio = 0.5): Promise<num
   let all: Record<string, unknown>;
   try { all = await storage.get(null); } catch { return 0; }
   const reclaimable = Object.entries(all)
-    .filter(([k, v]) => /^(sum:|mm:|tr:)/.test(k) && typeof (v as { _cachedAt?: unknown })?._cachedAt === 'number')
+    .filter(([k, v]) => /^(sum:|mm:|tr:|qemb:)/.test(k) && typeof (v as { _cachedAt?: unknown })?._cachedAt === 'number')
     .sort((a, b) => ((a[1] as { _cachedAt: number })._cachedAt - (b[1] as { _cachedAt: number })._cachedAt));
   if (!reclaimable.length) return 0;
   // 至少删掉可回收项的一半（向上取整，多腾一点空间），最少 1 条

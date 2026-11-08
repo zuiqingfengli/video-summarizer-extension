@@ -19,6 +19,9 @@ import { shareSummaryToTelegraph } from './share';
 import { loadTranscript, putTranscriptFor, transcriptKey, trackMark, videoStoreId } from './transcript-store';
 import { videoUrl, recordHistoryEntry, listHistory } from './history';
 import { recordHealth } from './platform-health';
+import { embedTextsBatched } from './llm/embeddings';
+import { chunkSegmentsForEmbedding, selectContextByEmbedding } from './summarize/embed-retrieval';
+import { safeSet } from './storage-safe';
 
 export interface SummarizeRequest extends VideoRef {
   regenerate?: boolean;
@@ -39,7 +42,17 @@ export interface Deps {
   fetchAudio?: (url: string) => Promise<Blob>;
   // B站 cid/p 规范化（view API 权威解析 + 分P标题校验）——测试可注入恒等实现隔离网络
   canonicalize: <T extends VideoRef>(req: T) => Promise<T>;
+  // 可注入的 embedding 批量向量化（测试隔离网络）；默认走设置里的 BYOK /embeddings
+  embed?: (texts: string[], settings: Settings) => Promise<number[][]>;
 }
+
+// 默认向量化实现：端点/模型取设置，ApiKey 留空则复用 ASR 的 Key（同一 SiliconFlow 账户）
+const defaultEmbed: NonNullable<Deps['embed']> = (texts, s) =>
+  embedTextsBatched(texts, {
+    endpoint: s.embedEndpoint,
+    apiKey: s.embedApiKey || s.asrApiKey,
+    model: s.embedModel || 'BAAI/bge-m3',
+  });
 
 // B站身份规范化：req.cid/p 来自页面侧可能脏（SPA 残留/合集分P高亮错位）——
 // 先按 view API 权威值（含分P标题校验）重写，再派生缓存键/QA键/音频流 cid，
@@ -124,6 +137,7 @@ function buildDeps(deps?: Partial<Deps>): Deps {
     storage: deps?.storage ?? browser.storage.local,
     fetchAudio: deps?.fetchAudio,
     canonicalize: deps?.canonicalize ?? canonicalizeBilibiliRef,
+    embed: deps?.embed ?? defaultEmbed,
   };
 }
 function errorResult(e: any): { ok: false; code: string; message: string } {
@@ -318,9 +332,20 @@ export async function handleAsk(req: AskRequest, deps?: Partial<Deps>): Promise<
     if (!transcript.segments.length) throw new VideoSummaryError('NO_CAPTIONS', '字幕内容为空');
     const sources = searchP ? await searchP : [];
     if (req.web) void recordHealth(d.storage, 'websearch', 'bing', sources.length > 0);
-    // 超限时按问题相关性选段而非砍尾——「问的是后半段」类问题不再丢内容
-    const context = selectQaContext(
-      formatSegments(transcript.segments), req.question, QA_CONTEXT_MAX, TRUNCATED_MARK[settings.summaryLanguage]);
+    // 相关性选段：开启 embedding 时走向量检索（同义/改写更准），失败自动退回 BM25；
+    // 两者都在超限时按问题相关性挑段而非砍尾——「问的是后半段」类问题不再丢内容
+    const marker = TRUNCATED_MARK[settings.summaryLanguage];
+    let context: string;
+    if (settings.embedEnabled) {
+      try {
+        context = await buildEmbeddingQaContext(transcript.segments, req.question, settings, d);
+      } catch {
+        // 向量检索任何失败（无 Key/网络/响应异常）都退回 BM25，问答主流程不受影响
+        context = selectQaContext(formatSegments(transcript.segments), req.question, QA_CONTEXT_MAX, marker);
+      }
+    } else {
+      context = selectQaContext(formatSegments(transcript.segments), req.question, QA_CONTEXT_MAX, marker);
+    }
     // QA 历史键（写读共用）：cid 用 transcript.resolvedCid 规范化——页面侧 cid
     // 提取抖动（有/无）会产生不同键形，写读必须锚定同一权威值
     // qa: 历史键不缀轨标记——问答历史按视频归档，切轨不应看不到此前的提问记录
@@ -337,6 +362,37 @@ export async function handleAsk(req: AskRequest, deps?: Partial<Deps>): Promise<
   } catch (e: any) {
     return errorResult(e);
   }
+}
+
+// 向量检索上下文：块向量按「转写指纹 + 模型」缓存（已申请 unlimitedStorage，无 10MB 配额压力），
+// 每次问答只需向量化「问题」一次；分块向量命中缓存则不重复请求。
+async function buildEmbeddingQaContext(
+  segments: TranscriptSegment[], question: string, settings: Settings, d: Deps,
+): Promise<string> {
+  const chunks = chunkSegmentsForEmbedding(segments);
+  if (!chunks.length) return '';
+  const embed = d.embed ?? defaultEmbed;
+  const model = settings.embedModel || 'BAAI/bge-m3';
+  const cacheKey = `qemb:${model}:${fingerprintTranscript(segments)}`;
+  let chunkVecs: number[][] | undefined;
+  try {
+    const rec = (await d.storage.get(cacheKey))?.[cacheKey] as
+      { vectors?: number[][]; n?: number; model?: string } | undefined;
+    if (rec && rec.model === model && rec.n === chunks.length && Array.isArray(rec.vectors)) {
+      chunkVecs = rec.vectors;
+    }
+  } catch { /* 缓存读取失败忽略，重算即可 */ }
+  if (!chunkVecs) {
+    chunkVecs = await embed(chunks.map(c => c.text), settings);
+    if (chunkVecs.length !== chunks.length) throw new Error('embedding 分块数量不匹配');
+    // 缓存失败不影响本次检索（safeSet 内部吞配额错）
+    await safeSet(d.storage, { [cacheKey]: { vectors: chunkVecs, n: chunks.length, model, _cachedAt: Date.now() } });
+  }
+  const [queryVec] = await embed([question], settings);
+  if (!Array.isArray(queryVec)) throw new Error('embedding 问题向量为空');
+  return selectContextByEmbedding({
+    chunks, queryVec, chunkVecs, maxChars: QA_CONTEXT_MAX, marker: TRUNCATED_MARK[settings.summaryLanguage],
+  });
 }
 
 const QA_HISTORY_MAX = 50;    // 单视频问答历史上限，防爆 storage.local 配额

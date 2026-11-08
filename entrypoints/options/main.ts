@@ -50,6 +50,10 @@ async function load() {
   $('asrEndpoint').value = s.asrEndpoint;
   $('asrApiKey').value = s.asrApiKey;
   $('asrModel').value = s.asrModel;
+  ($('embedEnable') as unknown as HTMLInputElement).checked = s.embedEnabled;
+  $('embedEndpoint').value = s.embedEndpoint;
+  $('embedApiKey').value = s.embedApiKey;
+  $('embedModel').value = s.embedModel;
   const preset = $('preset') as unknown as HTMLSelectElement;
   preset.value = [...preset.options].some(o => o.value === s.endpoint) ? s.endpoint : '';
   const asrPreset = $('asrPreset') as unknown as HTMLSelectElement;
@@ -133,6 +137,10 @@ $('save').addEventListener('click', async () => {
     asrEndpoint: $('asrEndpoint').value.trim(),
     asrApiKey: $('asrApiKey').value.trim(),
     asrModel: $('asrModel').value.trim(),
+    embedEnabled: ($('embedEnable') as unknown as HTMLInputElement).checked,
+    embedEndpoint: $('embedEndpoint').value.trim(),
+    embedApiKey: $('embedApiKey').value.trim(),
+    embedModel: $('embedModel').value.trim(),
   };
   if (settings.endpoint) {
     const err = endpointError(settings.endpoint);
@@ -140,6 +148,10 @@ $('save').addEventListener('click', async () => {
   }
   if (settings.asrEnabled && settings.asrEndpoint) {
     const err = endpointError(settings.asrEndpoint);
+    if (err) { showStatus(err, '#d97706'); return; }
+  }
+  if (settings.embedEnabled && settings.embedEndpoint) {
+    const err = endpointError(settings.embedEndpoint);
     if (err) { showStatus(err, '#d97706'); return; }
   }
   btn.disabled = true;
@@ -153,6 +165,11 @@ $('save').addEventListener('click', async () => {
     // ASR 端点同样走 optional host permission 按需申请
     if (settings.asrEnabled && settings.asrApiKey && settings.asrEndpoint) {
       const granted = await ensureEndpointPermission(settings.asrEndpoint);
+      if (!granted) permissionNote = t('warnPerm');
+    }
+    // 问答检索嵌入端点：Key 留空会复用 ASR Key，因此 (embedApiKey||asrApiKey) 有一个即可
+    if (settings.embedEnabled && settings.embedEndpoint && (settings.embedApiKey || settings.asrApiKey)) {
+      const granted = await ensureEndpointPermission(settings.embedEndpoint);
       if (!granted) permissionNote = t('warnPerm');
     }
     const res = await browser.runtime.sendMessage({ type: MT.SAVE_SETTINGS, settings }) as { ok?: boolean } | undefined;

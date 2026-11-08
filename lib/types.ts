@@ -61,6 +61,11 @@ export interface Settings {
   asrEndpoint: string;      // OpenAI 兼容 /audio/transcriptions 端点（默认 SiliconFlow）
   asrApiKey: string;
   asrModel: string;
+  // 问答检索增强：开启后用 embedding 语义检索替代纯 BM25 词法选段（长视频「问后段」更准）
+  embedEnabled: boolean;
+  embedEndpoint: string;    // OpenAI 兼容 /embeddings 端点（默认 SiliconFlow）
+  embedApiKey: string;      // 留空则复用 ASR 的 Key（同一 SiliconFlow 账户）
+  embedModel: string;       // 默认 BAAI/bge-m3（免费、1024 维、中文强）
 }
 export interface KVStore {
   get(key: string | string[] | null): Promise<Record<string, any>>;
