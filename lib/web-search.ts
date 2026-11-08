@@ -35,18 +35,49 @@ export async function searchBing(
   return parseBingHtml(await res.text());
 }
 
+// 搜索降级结果：记录最终走了哪个源 + 各源失败原因，供诊断页「平台健康」记账。
+// 平台改版常表现为「某源 0 结果 / 解析失败」，只有把失败显式带出来才能在诊断里看到，
+// 而不是静默退化成"问答没有联网资料"。
+export interface SearchDetail {
+  hits: SearchHit[];
+  via: 'bing' | 'ddg' | 'none';
+  errors: { source: 'bing' | 'ddg'; error: string }[];
+}
+
+function errMsg(e: unknown): string {
+  return e instanceof Error ? e.message : String(e);
+}
+
 // 搜索编排：Bing 主路 → 抛错或零结果时 DuckDuckGo Lite 兜底。
 // Bing 偶尔会返回验证页/改版页面（解析出 0 条）；DDG 国内被墙，
 // 仅在用户有代理时兜底成功——对主路径零影响，调用方把空数组当"搜索不可用"降级
+export async function searchWebDetailed(
+  query: string, lang: 'zh' | 'en' = 'zh',
+  fetchImpl: typeof fetch = fetch,
+): Promise<SearchDetail> {
+  const errors: SearchDetail['errors'] = [];
+  try {
+    const hits = await searchBing(query, lang, fetchImpl);
+    if (hits.length) return { hits, via: 'bing', errors };
+    errors.push({ source: 'bing', error: 'no results' });
+  } catch (e) {
+    errors.push({ source: 'bing', error: errMsg(e) });
+  }
+  try {
+    const hits = await searchDuckDuckGo(query, lang, fetchImpl);
+    if (hits.length) return { hits, via: 'ddg', errors };
+    errors.push({ source: 'ddg', error: 'no results' });
+  } catch (e) {
+    errors.push({ source: 'ddg', error: errMsg(e) });
+  }
+  return { hits: [], via: 'none', errors };
+}
+
 export async function searchWeb(
   query: string, lang: 'zh' | 'en' = 'zh',
   fetchImpl: typeof fetch = fetch,
 ): Promise<SearchHit[]> {
-  try {
-    const hits = await searchBing(query, lang, fetchImpl);
-    if (hits.length) return hits;
-  } catch { /* Bing 故障/网络断 → 降级源接手 */ }
-  try { return await searchDuckDuckGo(query, lang, fetchImpl); } catch { return []; }
+  return (await searchWebDetailed(query, lang, fetchImpl)).hits;
 }
 
 // DDG Lite：纯 HTML 表格结果页，POST q= 查询。大陆被墙，是代理用户的兜底源
@@ -106,21 +137,51 @@ function decodeDdgUrl(href: string): string | null {
 }
 
 export function parseBingHtml(html: string): SearchHit[] {
+  const hits = parseBingBlocks(html);
+  // b_algo 结构若被平台改版（换 class 名 / 单引号 / 属性顺序），主解析会得 0——
+  // 退到「结果区内的 h2>a」通用抽取，宁可少几条也别整段静默丢失
+  return hits.length ? hits : parseBingFallback(html);
+}
+
+// 宽松匹配 b_algo 结果块：允许单/双引号、附加类名、属性顺序变化
+function parseBingBlocks(html: string): SearchHit[] {
   const hits: SearchHit[] = [];
   const seen = new Set<string>();
-  // 按结果块切分（而非匹配到首个 </li>）——b_algo 内可能嵌套深链列表，
-  // 过早截断会丢 snippet
-  const blocks = String(html).split(/<li class="b_algo"[^>]*>/).slice(1);
+  const src = String(html);
+  const blocks = src.split(/<li\b[^>]*class\s*=\s*['"][^'"]*\bb_algo\b[^'"]*['"][^>]*>/i).slice(1);
   for (const raw of blocks) {
-    const block = raw.split(/<li class="b_/)[0];
-    const a = block.match(/<h2[^>]*>\s*<a[^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/);
+    // 遇到下一个结果块/非结果块即止（b_* 或 li 边界），避免跨块吸摘要
+    const block = raw.split(/<li\b[^>]*class\s*=\s*['"][^'"]*\bb_/i)[0];
+    const a = block.match(/<h2[^>]*>[\s\S]*?<a\b[^>]*href\s*=\s*['"]([^'"]+)['"][^>]*>([\s\S]*?)<\/a>/i);
     if (!a) continue;
     const url = normalizeBingUrl(a[1]);
     if (!url || seen.has(url)) continue;
     const title = stripHtml(a[2]).slice(0, TITLE_MAX);
     if (!title) continue;
-    const p = block.match(/<p[^>]*>([\s\S]*?)<\/p>/);
+    const p = block.match(/<p[^>]*>([\s\S]*?)<\/p>/i);
     hits.push({ title, url, snippet: stripHtml(p?.[1] ?? '').slice(0, SNIPPET_MAX) });
+    seen.add(url);
+    if (hits.length >= MAX_HITS) break;
+  }
+  return hits;
+}
+
+// 通用兜底：直接抓结果区里的 <h2><a href> 组合（b_algo 失配时仍能拿到链接）。
+// 摘要留空——宁缺毋滥；剔除 Bing 自身域名，避免把导航当结果。
+export function parseBingFallback(html: string): SearchHit[] {
+  const hits: SearchHit[] = [];
+  const seen = new Set<string>();
+  const src = String(html);
+  const re = /<h2[^>]*>[\s\S]*?<a\b[^>]*href\s*=\s*['"]([^'"]+)['"][^>]*>([\s\S]*?)<\/a>/gi;
+  for (;;) {
+    const m = re.exec(src);
+    if (!m) break;
+    const url = normalizeBingUrl(m[1]);
+    if (!url || seen.has(url)) continue;
+    if (/^https?:\/\/([a-z0-9-]+\.)*bing\.com\//i.test(url)) continue;
+    const title = stripHtml(m[2]).slice(0, TITLE_MAX);
+    if (!title) continue;
+    hits.push({ title, url, snippet: '' });
     seen.add(url);
     if (hits.length >= MAX_HITS) break;
   }

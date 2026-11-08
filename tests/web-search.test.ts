@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { parseBingHtml, buildSearchQuery, searchBing, searchWeb, searchDuckDuckGo, parseDdgHtml } from '../lib/web-search';
+import { parseBingHtml, buildSearchQuery, searchBing, searchWeb, searchWebDetailed, searchDuckDuckGo, parseDdgHtml, parseBingFallback } from '../lib/web-search';
 import { buildQaPrompt, selectQaContext } from '../lib/summarize/qa-prompt';
 
 const b64url = (s: string) => btoa(unescape(encodeURIComponent(s))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
@@ -188,5 +188,60 @@ describe('selectQaContext 相关性截断', () => {
     expect(out.endsWith('…[已截断]')).toBe(true);
     const noHit = selectQaContext(ctx, 'zzznohit', 300, '…[已截断]');
     expect(noHit.endsWith('…[已截断]')).toBe(true);
+  });
+});
+
+describe('parseBingHtml 宽松匹配（平台改版韧性）', () => {
+  it('单引号 / 附加类名 / 属性顺序变化仍能解析', () => {
+    const html = `
+      <li data-x="1" class='b_algo extra'><h2><a class="t" href='https://a.example/1'>一</a></h2><p>s1</p></li>
+      <li class="foo b_algo"><h2><a href="https://a.example/2">二</a></h2></li>`;
+    const hits = parseBingHtml(html);
+    expect(hits.map((h) => h.url)).toEqual(['https://a.example/1', 'https://a.example/2']);
+    expect(hits[0].snippet).toContain('s1');
+  });
+
+  it('b_algo 改名后走通用兜底 h2>a，并剔除 Bing 自身链接', () => {
+    const html = `
+      <ol id="b_results">
+        <li class="b_newresult"><h2><a href="https://good.example/x">正解</a></h2></li>
+        <li><h2><a href="https://www.bing.com/images">Bing导航</a></h2></li>
+      </ol>`;
+    const hits = parseBingHtml(html);
+    expect(hits).toHaveLength(1);
+    expect(hits[0]).toMatchObject({ url: 'https://good.example/x', title: '正解', snippet: '' });
+  });
+});
+
+describe('parseBingFallback', () => {
+  it('无 b_algo 也能抽 h2>a，去重并封顶', () => {
+    const html = Array.from({ length: 8 }, (_, i) => `<h2><a href="https://s.example/${i % 6}">t${i}</a></h2>`).join('');
+    const hits = parseBingFallback(html);
+    expect(hits.length).toBeLessThanOrEqual(5);
+    expect(new Set(hits.map((h) => h.url)).size).toBe(hits.length);
+  });
+});
+
+describe('searchWebDetailed 诊断', () => {
+  it('Bing 零结果 → via ddg，并记录 bing 失败原因', async () => {
+    const f = vi.fn(async (url: any) => {
+      const u = String(url);
+      if (u.includes('bing.com')) return { ok: true, text: async () => '<html>challenge</html>' } as any;
+      return { ok: true, text: async () => DDG_HTML } as any;
+    });
+    const d = await searchWebDetailed('q', 'zh', f as any);
+    expect(d.via).toBe('ddg');
+    expect(d.hits).toHaveLength(2);
+    expect(d.errors).toContainEqual({ source: 'bing', error: 'no results' });
+  });
+
+  it('两源全挂 → via none，记录两条错误', async () => {
+    const f = vi.fn(async () => {
+      throw new Error('offline');
+    });
+    const d = await searchWebDetailed('q', 'zh', f as any);
+    expect(d.via).toBe('none');
+    expect(d.hits).toEqual([]);
+    expect(d.errors.map((e) => e.source)).toEqual(['bing', 'ddg']);
   });
 });

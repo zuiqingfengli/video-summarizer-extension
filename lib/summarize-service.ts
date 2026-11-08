@@ -12,7 +12,7 @@ import { summarizeTranscript } from './summarize';
 import { formatSegments } from './summarize/transcript';
 import { fingerprintTranscript } from './content-hash';
 import { buildQaPrompt, selectQaContext } from './summarize/qa-prompt';
-import { searchWeb, buildSearchQuery, type SearchHit } from './web-search';
+import { searchWebDetailed, buildSearchQuery, type SearchHit } from './web-search';
 import { generateMindmap } from './summarize/mindmap';
 import { buildMarkdown, buildSrt, exportFilename } from './export';
 import { shareSummaryToTelegraph } from './share';
@@ -326,7 +326,11 @@ export async function handleAsk(req: AskRequest, deps?: Partial<Deps>): Promise<
     // 联网开关：与字幕加载并行——搜索失败/无结果静默退化为纯字幕问答，不阻塞回答。
     // 查询即用户输入原文（不掺标题——标题噪声词会劫持搜索主题）
     const searchP = req.web
-      ? searchWeb(buildSearchQuery(req.question), settings.summaryLanguage).catch(() => [] as SearchHit[])
+      ? searchWebDetailed(buildSearchQuery(req.question), settings.summaryLanguage).catch(() => ({
+          hits: [] as SearchHit[],
+          via: 'none' as const,
+          errors: [],
+        }))
       : null;
     // store miss 时用请求携带的 payload（source/videoId/cid/tracks）回源——SW 重启后自动恢复。
     // 键带选轨标记：切轨后的问答/字幕应基于新轨语料，不命中旧轨转写
@@ -339,8 +343,10 @@ export async function handleAsk(req: AskRequest, deps?: Partial<Deps>): Promise<
       if (transcript.segments.length) putTranscriptFor(req.source, req, transcript, d.storage);
     }
     if (!transcript.segments.length) throw new VideoSummaryError('NO_CAPTIONS', '字幕内容为空');
-    const sources = searchP ? await searchP : [];
-    if (req.web) void recordHealth(d.storage, 'websearch', 'bing', sources.length > 0);
+    const detail = searchP ? await searchP : null;
+    const sources = detail ? detail.hits : [];
+    if (req.web && detail)
+      void recordHealth(d.storage, 'websearch', detail.via === 'none' ? 'bing' : detail.via, sources.length > 0);
     // 相关性选段：开启 embedding 时走向量检索（同义/改写更准），失败自动退回 BM25；
     // 两者都在超限时按问题相关性挑段而非砍尾——「问的是后半段」类问题不再丢内容
     const marker = TRUNCATED_MARK[settings.summaryLanguage];
