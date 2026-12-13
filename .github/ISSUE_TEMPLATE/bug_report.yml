@@ -1,0 +1,66 @@
+name: Bug 反馈
+description: 报告一个问题或异常行为
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢反馈！请尽量填写完整，便于快速定位。
+  - type: dropdown
+    id: platform
+    attributes:
+      label: 平台
+      options:
+        - YouTube
+        - Bilibili
+        - 选项页 / 其他
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤
+      placeholder: |
+        1. 打开视频 …
+        2. 点击总结 …
+        3. 出现 …
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: 期望结果
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: 实际结果（可附截图）
+    validations:
+      required: true
+  - type: input
+    id: video
+    attributes:
+      label: 视频链接（如适用）
+      placeholder: https://www.bilibili.com/video/...
+  - type: input
+    id: version
+    attributes:
+      label: 扩展版本
+      placeholder: 如 0.7.1（见 package.json / 选项页）
+    validations:
+      required: true
+  - type: input
+    id: browser
+    attributes:
+      label: 浏览器与版本
+      placeholder: 如 Chrome 130 / Edge 130
+    validations:
+      required: true
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: 诊断信息
+      description: 选项页「诊断」区支持一键复制，粘贴到这里
+      render: text
