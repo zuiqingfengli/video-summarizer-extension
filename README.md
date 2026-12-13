@@ -58,3 +58,11 @@ npx wxt build      # 构建 chrome-mv3
 ## 手动验收
 
 见 `docs/manual-checklist.md`。
+
+## 贡献
+
+欢迎 Issue / PR，详见 [CONTRIBUTING.md](./CONTRIBUTING.md)。
+
+## 许可证
+
+本项目基于 [MIT License](./LICENSE) 开源。
