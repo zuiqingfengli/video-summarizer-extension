@@ -9,6 +9,13 @@ export default defineConfig({
     default_locale: 'zh_CN',
     name: '__MSG_extName__',
     description: '__MSG_extDesc__',
+    // 扩展图标：蓝底圆角方块 + 白色播放框/摘要行（1024 原图人工缩小到 16/32/48/128）
+    icons: {
+      16: 'icon/16.png',
+      32: 'icon/32.png',
+      48: 'icon/48.png',
+      128: 'icon/128.png',
+    },
     // alarms：SW 自建续命——长任务期间挂周期闹钟投喂事件。面板心跳依赖 content
     // script 的 setInterval，标签页切后台后被 Chrome 密集节流（≥1min/次）会断流；
     // 闹钟由浏览器调度，不受页面节流影响。offscreen：Gemini Nano 的 Prompt API
@@ -34,7 +41,12 @@ export default defineConfig({
     optional_host_permissions: ['*://*/*'],
     // 工具栏图标入口：无 popup → 点击派发 action.onClicked，SW 转发 TOGGLE_PANEL
     // 给活动标签页（等价 Alt+S）。default_title 缺省即用扩展名
-    action: {},
+    action: {
+      default_icon: {
+        16: 'icon/16.png',
+        32: 'icon/32.png',
+      },
+    },
     commands: {
       'toggle-panel': {
         suggested_key: { default: 'Alt+S' },
