@@ -66,51 +66,18 @@ describe('SummaryPanel 无障碍', () => {
     expect(summary.getAttribute('aria-selected')).toBe('false');
   });
 
-  it('左右箭头在标签间移动并选中', async () => {
+  it('左右方向键不再被插件处理（该快捷键已删除，留给页面控制视频）', async () => {
     const panel = makePanel();
     await flush();
     (panel as any).open();
     const sh = shadowOf(panel);
     const summary = sh.querySelector<HTMLElement>('.vs-tab[data-tab="summary"]')!;
     summary.focus();
-    summary.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
-    const mm = sh.querySelector<HTMLElement>('.vs-tab[data-tab="mm"]')!;
-    expect(mm.getAttribute('aria-selected')).toBe('true');
-  });
-
-  it('左右箭头被面板处理后不冒泡到页面（否则 B站/YouTube 视频会跟着快进/快退）', async () => {
-    const panel = makePanel();
-    await flush();
-    (panel as any).open();
-    const sh = shadowOf(panel);
-    const summary = sh.querySelector<HTMLElement>('.vs-tab[data-tab="summary"]')!;
-    const pageKeydown = vi.fn();
-    document.addEventListener('keydown', pageKeydown);
-    try {
-      const ev = new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, composed: true, cancelable: true });
-      summary.dispatchEvent(ev);
-      expect(ev.defaultPrevented).toBe(true); // 浏览器默认行为也已被拦
-    } finally {
-      document.removeEventListener('keydown', pageKeydown);
-    }
-    expect(pageKeydown).not.toHaveBeenCalled(); // 关键：不能再把方向键传给页面
-  });
-
-  it('打开面板不自动抢焦点（方向键仍先归视频），点击面板后焦点才进标签栏', async () => {
-    const panel = makePanel();
-    await flush();
-    (panel as any).open();
-    const sh = shadowOf(panel);
-    const summary = sh.querySelector<HTMLElement>('.vs-tab[data-tab="summary"]')!;
-    expect(sh.activeElement ?? null).toBeNull(); // 未被自动 focus
-    // 没点过插件：页面派发的方向键不会切标签
-    document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
-    expect(summary.getAttribute('aria-selected')).toBe('true');
-    // 点击面板 → 焦点落到当前标签 → 方向键归插件
-    sh.querySelector('.vs-panel')!.dispatchEvent(new Event('pointerdown', { bubbles: true }));
-    expect(sh.activeElement).toBe(summary);
-    summary.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
-    expect(sh.querySelector('.vs-tab[data-tab="mm"]')!.getAttribute('aria-selected')).toBe('true');
+    const ev = new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, composed: true, cancelable: true });
+    summary.dispatchEvent(ev);
+    expect(ev.defaultPrevented).toBe(false); // 不再拦截
+    expect(summary.getAttribute('aria-selected')).toBe('true'); // 不切标签
+    expect(sh.querySelector('.vs-tab[data-tab="mm"]')!.getAttribute('aria-selected')).toBe('false');
   });
 
   it('Escape 关闭面板并回到 FAB', async () => {

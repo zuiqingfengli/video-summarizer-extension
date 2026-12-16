@@ -161,34 +161,15 @@ export class SummaryPanel {
         r.style.display = q && !(r.textContent ?? '').toLowerCase().includes(q) ? 'none' : '';
       });
     });
-    // —— 无障碍：标签栏 role=tablist + 键盘左右切换、图标按钮 aria-label、Esc 关闭 ——
+    // —— 无障碍：标签栏 role=tablist、图标按钮 aria-label、Esc 关闭 ——
     const tabsBar = p.querySelector<HTMLElement>('.vs-tabs')!;
     tabsBar.setAttribute('role', 'tablist');
     tabsBar.setAttribute('aria-label', t('extName'));
     const tabEls = Array.from(p.querySelectorAll<HTMLElement>('.vs-tab'));
-    const tabOrder = tabEls.map(el => el.dataset.tab as Tab);
     tabEls.forEach(el => {
       el.setAttribute('role', 'tab');
       const on = el.dataset.tab === 'summary';
       el.setAttribute('aria-selected', String(on));
-      el.tabIndex = on ? 0 : -1;
-    });
-    // 不自动抢焦点：用户未点击插件前，方向键应继续控制视频（B站/YouTube 快进快退）。
-    // 点击面板（非输入框）才把焦点落进标签栏，此后方向键才交给插件。
-    p.addEventListener('pointerdown', e => {
-      if ((e.target as HTMLElement).closest('input, textarea, select')) return;
-      tabEls.find(el => el.getAttribute('aria-selected') === 'true')?.focus();
-    });
-    tabsBar.addEventListener('keydown', e => {
-      if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return;
-      e.preventDefault();
-      // 必须同时停冒泡：B站/YouTube 的全局快捷键也在听左右键，会跟着快退/快进视频
-      e.stopPropagation();
-      const cur = tabEls.findIndex(el => el.getAttribute('aria-selected') === 'true');
-      const dir = e.key === 'ArrowRight' ? 1 : -1;
-      const next = (cur + dir + tabEls.length) % tabEls.length;
-      this.switchTab(tabOrder[next]);
-      tabEls[next].focus();
     });
     p.querySelectorAll<HTMLElement>('.vs-ibtn').forEach(b => {
       const ttl = b.getAttribute('title');
@@ -196,9 +177,7 @@ export class SummaryPanel {
     });
     webChip.setAttribute('aria-label', t('qaWebHint'));
     p.addEventListener('keydown', e => {
-      if (e.key === 'Escape') { e.stopPropagation(); this.close(); return; }
-      // 面板内其它地方的方向键（比如输入框里移光标）同样不许漏给页面
-      if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') e.stopPropagation();
+      if (e.key === 'Escape') { e.stopPropagation(); this.close(); }
     });
     void this.transport.loadTracks();
   }
@@ -252,7 +231,6 @@ export class SummaryPanel {
       const on = t.dataset.tab === tab;
       t.classList.toggle('active', on);
       t.setAttribute('aria-selected', String(on));
-      t.tabIndex = on ? 0 : -1;
     });
     const sv = this.summaryView();
     const mv = this.mindmapView();
