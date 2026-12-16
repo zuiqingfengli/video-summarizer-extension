@@ -78,6 +78,24 @@ describe('SummaryPanel 无障碍', () => {
     expect(mm.getAttribute('aria-selected')).toBe('true');
   });
 
+  it('左右箭头被面板处理后不冒泡到页面（否则 B站/YouTube 视频会跟着快进/快退）', async () => {
+    const panel = makePanel();
+    await flush();
+    (panel as any).open();
+    const sh = shadowOf(panel);
+    const summary = sh.querySelector<HTMLElement>('.vs-tab[data-tab="summary"]')!;
+    const pageKeydown = vi.fn();
+    document.addEventListener('keydown', pageKeydown);
+    try {
+      const ev = new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, composed: true, cancelable: true });
+      summary.dispatchEvent(ev);
+      expect(ev.defaultPrevented).toBe(true); // 浏览器默认行为也已被拦
+    } finally {
+      document.removeEventListener('keydown', pageKeydown);
+    }
+    expect(pageKeydown).not.toHaveBeenCalled(); // 关键：不能再把方向键传给页面
+  });
+
   it('Escape 关闭面板并回到 FAB', async () => {
     const panel = makePanel();
     await flush();

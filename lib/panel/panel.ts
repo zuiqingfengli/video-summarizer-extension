@@ -176,6 +176,8 @@ export class SummaryPanel {
     tabsBar.addEventListener('keydown', e => {
       if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return;
       e.preventDefault();
+      // 必须同时停冒泡：B站/YouTube 的全局快捷键也在听左右键，会跟着快退/快进视频
+      e.stopPropagation();
       const cur = tabEls.findIndex(el => el.getAttribute('aria-selected') === 'true');
       const dir = e.key === 'ArrowRight' ? 1 : -1;
       const next = (cur + dir + tabEls.length) % tabEls.length;
@@ -188,7 +190,9 @@ export class SummaryPanel {
     });
     webChip.setAttribute('aria-label', t('qaWebHint'));
     p.addEventListener('keydown', e => {
-      if (e.key === 'Escape') { e.stopPropagation(); this.close(); }
+      if (e.key === 'Escape') { e.stopPropagation(); this.close(); return; }
+      // 面板内其它地方的方向键（比如输入框里移光标）同样不许漏给页面
+      if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') e.stopPropagation();
     });
     tabEls[0]?.focus();
     void this.transport.loadTracks();
