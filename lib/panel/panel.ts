@@ -173,6 +173,12 @@ export class SummaryPanel {
       el.setAttribute('aria-selected', String(on));
       el.tabIndex = on ? 0 : -1;
     });
+    // 不自动抢焦点：用户未点击插件前，方向键应继续控制视频（B站/YouTube 快进快退）。
+    // 点击面板（非输入框）才把焦点落进标签栏，此后方向键才交给插件。
+    p.addEventListener('pointerdown', e => {
+      if ((e.target as HTMLElement).closest('input, textarea, select')) return;
+      tabEls.find(el => el.getAttribute('aria-selected') === 'true')?.focus();
+    });
     tabsBar.addEventListener('keydown', e => {
       if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return;
       e.preventDefault();
@@ -194,7 +200,6 @@ export class SummaryPanel {
       // 面板内其它地方的方向键（比如输入框里移光标）同样不许漏给页面
       if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') e.stopPropagation();
     });
-    tabEls[0]?.focus();
     void this.transport.loadTracks();
   }
 

@@ -96,6 +96,23 @@ describe('SummaryPanel 无障碍', () => {
     expect(pageKeydown).not.toHaveBeenCalled(); // 关键：不能再把方向键传给页面
   });
 
+  it('打开面板不自动抢焦点（方向键仍先归视频），点击面板后焦点才进标签栏', async () => {
+    const panel = makePanel();
+    await flush();
+    (panel as any).open();
+    const sh = shadowOf(panel);
+    const summary = sh.querySelector<HTMLElement>('.vs-tab[data-tab="summary"]')!;
+    expect(sh.activeElement ?? null).toBeNull(); // 未被自动 focus
+    // 没点过插件：页面派发的方向键不会切标签
+    document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+    expect(summary.getAttribute('aria-selected')).toBe('true');
+    // 点击面板 → 焦点落到当前标签 → 方向键归插件
+    sh.querySelector('.vs-panel')!.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+    expect(sh.activeElement).toBe(summary);
+    summary.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+    expect(sh.querySelector('.vs-tab[data-tab="mm"]')!.getAttribute('aria-selected')).toBe('true');
+  });
+
   it('Escape 关闭面板并回到 FAB', async () => {
     const panel = makePanel();
     await flush();
